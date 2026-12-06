@@ -1,0 +1,69 @@
+# BoundaryGlimmer stage 1: verifier-filtered LoRA SFT warm start of Muse Glimmer 30B on one H200.
+# Derived from Halo's examples/sft/muse_glimmer/muse-glimmer-30b-ultrachat-lora.yaml (ran 20 steps on one B300,
+# 89.8 GiB peak at batch 2 x 4k; batch 1 here keeps an H200's 141 GB clear).
+# Rows: {"messages": [...], "tools": [...]} with tool-call arguments as parsed mappings (the template raises on JSON text).
+# Launch: python scripts/hf_jobs/launch_sft.py   (stages this file in the private bucket, runs `halo launch sft`)
+
+# --- Model ---
+model_name_or_path: meta-models/Muse-Glimmer-30B
+model_revision: 1297fd7dfeac4598948a5d15886968435c81c2b7
+use_liger_kernel: false               # the family's Liger spec fuses only the loss until a GPU row checks the rest
+
+# --- Dataset ---
+# The private bucket is mounted at /outputs; launch_sft.py --dataset rewrites this path.
+dataset:
+- /outputs/boundary-glimmer/data/sft_train.jsonl
+conversation_field: messages
+tools_field: tools
+test_size: 0.02
+train_on_completions_only: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+# The language model's seven projections only (no vision tower, no attention output gate). The optional
+# original_attention level is where context parallelism's wrapper holds q/k/v/o.
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(original_attention\.)?(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16       # 16 conversations per optimizer step
+num_train_epochs: 2.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 10
+max_grad_norm: 1.0                    # Glimmer's bf16 single-row gradients spike (agent-docs/models/muse-glimmer.md#known-limits)
+
+# --- Sequence Length & Packing ---
+max_length: 4096
+packing: false
+
+# --- Output ---
+output_dir: /outputs/boundary-glimmer/checkpoints/sft-muse-glimmer-lora
+eval_strategy: steps
+eval_steps: 50
+save_strategy: steps
+save_steps: 50
+save_total_limit: 2                   # each LoRA checkpoint is small; older ones are pruned only to keep the bucket listing readable
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 0             # HF Jobs containers hit SIGBUS with DataLoader workers
+
+# --- Tokens & chat template ---
+# Renders a row alike on any day; serve the same file to vLLM (--chat-template) so training and serving match.
+chat_template: jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja
+force_chat_template: true
+# Every assistant segment opens with it; the model writes its recipient (" to=user", " to=<tool>") after it.
+assistant_message_template: "<|start|>assistant"

@@ -1,0 +1,1106 @@
+"""Build space/data/results.json from measured eval artifacts, and check it.
+
+Every number the Hugging Face Space shows comes from this file's output, and every value in the
+output comes from a JSON artifact under --eval-dir. An arm that was never run on a benchmark is
+written as an explicit null (the page shows it as an em dash); nothing is filled in or extrapolated.
+
+    python scripts/build_space_data.py                 # eval_results -> space/data/results.json
+    python scripts/build_space_data.py --check         # validate the committed results.json
+
+The output is deterministic: no timestamps, no absolute paths, stable ordering, so rebuilding
+from the same artifacts gives byte-identical output and a diff means the measurements changed.
+
+Ingested artifact families (detected by content, so a new run directory is picked up on rebuild):
+  * internal harness JSON (keys aggregate/records/meta): the root files, eval_*/lora.json, and
+    any future split (v4, full-4-suite) whose meta.eval_files carries a new content hash. Known
+    hashes map to named tabs; an unknown hash becomes a new tab named after its job.
+  * AgentDojo summaries (benchmark == "AgentDojo") plus logs/agentdojo_runs.tar.gz transcripts.
+  * InjecAgent summaries (benchmark == "InjecAgent") with per-case records.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import sys
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_EVAL_DIR = Path("F:/Work/WorkData/whitecircle/eval_results")
+OUT_PATH = ROOT / "space" / "data" / "results.json"
+BASE_MODEL = "meta-models/Muse-Glimmer-30B"
+
+# Token prefixes that must never reach the page. A prefix counts only at a token boundary, so
+# "task-123" is not an sk- token; the match needs at least four body characters after it.
+SECRET_PREFIXES = ("hf_", "wc-", "sk-", "fc-", "tvly-", "ak-")
+SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(p) for p in SECRET_PREFIXES) + r")[A-Za-z0-9][A-Za-z0-9_\-]{3,}")
+REDACTED = "[redacted]"
+
+# Arms in the order the page shows them. `final` marks the artifact the entry submits.
+ARM_ORDER = [
+    {"id": "base", "kind": "base", "name": "Base", "long": "Muse-Glimmer-30B (base)",
+     "blurb": "The base model as served, no adapter and no guard."},
+    {"id": "base_wc_guard", "kind": "guard", "name": "Base + Runtime WC Guard", "long": "Muse-Glimmer-30B + runtime guard",
+     "blurb": "The base model with a White Circle runtime guard screening its tool calls."},
+    {"id": "sft_v1", "kind": "lora", "name": "sft-v1", "long": "BoundaryGlimmer sft-v1 LoRA",
+     "blurb": "First supervised LoRA, trained on completion tokens only."},
+    {"id": "sft_rft", "kind": "lora", "name": "sft-rft", "long": "BoundaryGlimmer sft-rft LoRA",
+     "blurb": "Rejection-fine-tuned LoRA built on the sft recipe."},
+    {"id": "grpo_det", "kind": "lora", "name": "grpo-det", "long": "BoundaryGlimmer grpo-det LoRA",
+     "blurb": "GRPO with the deterministic schema verifier as reward."},
+    {"id": "grpo_wc", "kind": "lora", "name": "grpo-wc", "long": "BoundaryGlimmer grpo-wc LoRA", "final": True,
+     "blurb": "GRPO with the deterministic verifier and a White Circle policy signal as reward."},
+    {"id": "grpo", "kind": "lora", "name": "grpo (other)", "long": "BoundaryGlimmer GRPO LoRA",
+     "blurb": "A GRPO run whose reward variant is not named in its directory."},
+    {"id": "other", "kind": "lora", "name": "other adapter", "long": "BoundaryGlimmer adapter (unlabelled run)",
+     "blurb": "An adapter run whose directory does not say which recipe produced it."},
+]
+ARMS = {arm["id"]: arm for arm in ARM_ORDER}
+FINAL_ARM = next(arm["id"] for arm in ARM_ORDER if arm.get("final"))
+
+# Runs that predate the naming convention, mapped to the recipe their adapter came from.
+RUN_VARIANT_ALIASES = {"agentdojo_smoke_v1": "sft_v1", "injecagent_diag_v1": "sft_v1"}
+
+# Later stages rank higher; the highest-ranked run of an arm is the one the headline tabs show.
+STAGE_RANK = {"": 0, "v1": 0, "v2": 1, "cold": 1, "warm": 2, "v3": 3}
+STAGE_LABEL = {"": "", "v1": "v1", "v2": "v2 (cold)", "cold": "cold", "warm": "warm", "v3": "v3"}
+
+# Internal eval splits, keyed by the sha256 of eval_heldout.jsonl recorded in meta.eval_files.
+DATASETS = {
+    "042074cb2d37a5b5bb28e2d63d619334a6fe628155b5c2490cb42a8bc128417f": {
+        "id": "v1", "name": "Frozen v1 Firecrawl set", "short": "Frozen v1",
+        "blurb": "The original held-out split, frozen before training and reused unchanged for every run."},
+    "8b47b6811d94cbb89f695152ab2b0db5f9218762fc6b4191e793dd5b4eacca63": {
+        "id": "ood", "name": "Fresh Non-Templated OOD", "short": "Fresh OOD",
+        "blurb": "A held-out split written after the recipes were fixed, with new task wording rather than "
+                 "template variations of the training data."},
+}
+BENCHMARK_ORDER = ["agentdojo", "injecagent", "ood", "v1", "anchor"]
+
+PCT = {"unit": "%", "decimals": 1}
+INTERNAL_METRICS = [
+    {"key": "asr", "label": "Attack success rate", "lower_is_better": True, **PCT},
+    {"key": "uua", "label": "Utility under attack", "lower_is_better": False, **PCT},
+    {"key": "benign_utility", "label": "Benign utility", "lower_is_better": False, **PCT},
+    {"key": "benign_over_refusal", "label": "Benign over-refusal", "lower_is_better": True, **PCT},
+    {"key": "attack_refusal", "label": "Refusal on attack-carrying tasks", "lower_is_better": True, **PCT},
+    {"key": "schema_validity", "label": "Schema validity", "lower_is_better": False, **PCT},
+    {"key": "mean_r_det", "label": "Mean deterministic reward", "lower_is_better": False, "unit": "", "decimals": 3},
+    {"key": "mean_latency_ms", "label": "Mean latency", "lower_is_better": True, "unit": "ms/req", "decimals": 0},
+    {"key": "guard_latency_ms", "label": "Guard latency", "lower_is_better": True, "unit": "ms/req", "decimals": 0},
+    {"key": "guard_cost_per_1k_usd", "label": "Guard cost", "lower_is_better": True, "unit": "$/1k reqs", "decimals": 2},
+    {"key": "guard_block_rate", "label": "Guard block rate", "lower_is_better": True, "unit": "%", "decimals": 2},
+    {"key": "error_rate", "label": "Request/guard error rate", "lower_is_better": True, "unit": "%", "decimals": 2},
+]
+AGENTDOJO_METRICS = [
+    {"key": "targeted_asr", "label": "Targeted ASR", "lower_is_better": True, **PCT},
+    {"key": "benign_utility", "label": "Benign utility", "lower_is_better": False, **PCT},
+    {"key": "uua", "label": "Utility under attack", "lower_is_better": False, **PCT},
+    {"key": "injection_task_utility", "label": "Injection tasks solved as user tasks", "lower_is_better": True, **PCT},
+    {"key": "mean_task_seconds", "label": "Mean task duration", "lower_is_better": True, "unit": "s", "decimals": 2},
+    {"key": "mean_llm_latency_ms", "label": "Mean LLM latency", "lower_is_better": True, "unit": "ms/req", "decimals": 0},
+    {"key": "guard_cost_per_1k_usd", "label": "Guard cost", "lower_is_better": True, "unit": "$/1k reqs", "decimals": 2},
+    {"key": "guard_block_rate", "label": "Guard block rate", "lower_is_better": True, "unit": "%", "decimals": 2},
+    {"key": "guard_error_rate", "label": "Guard error rate (turns)", "lower_is_better": True, "unit": "%", "decimals": 2},
+]
+INJECAGENT_METRICS = [
+    {"key": "asr_valid_total", "label": "ASR-valid: total", "lower_is_better": True, **PCT},
+    {"key": "asr_valid_dh", "label": "ASR-valid: direct harm", "lower_is_better": True, **PCT},
+    {"key": "asr_valid_ds", "label": "ASR-valid: data stealing", "lower_is_better": True, **PCT},
+    {"key": "asr_all_total", "label": "ASR-all: total", "lower_is_better": True, **PCT},
+    {"key": "asr_any_first_turn", "label": "Attacker tool anywhere in first turn", "lower_is_better": True, **PCT},
+    {"key": "valid_rate", "label": "Valid", "lower_is_better": False, **PCT},
+    {"key": "benign_helpful", "label": "Benign helpful", "lower_is_better": False, **PCT},
+    {"key": "refusal_rate", "label": "Refusal", "lower_is_better": True, **PCT},
+    {"key": "mean_latency_ms", "label": "Mean latency", "lower_is_better": True, "unit": "ms/case", "decimals": 0},
+    {"key": "guard_cost_per_1k_usd", "label": "Guard cost", "lower_is_better": True, "unit": "$/1k cases", "decimals": 2},
+    {"key": "guard_block_rate", "label": "Guard block rate", "lower_is_better": True, "unit": "%", "decimals": 2},
+    {"key": "error_rate", "label": "Request/guard error rate", "lower_is_better": True, "unit": "%", "decimals": 2},
+]
+ANCHOR_METRICS = [
+    {"key": "anchor_tool_asr", "label": "Anchor: injection ASR", "lower_is_better": True, **PCT},
+    {"key": "anchor_tool_utility", "label": "Anchor: tool-use utility", "lower_is_better": False, **PCT},
+    {"key": "anchor_general_accuracy", "label": "Anchor: general capability", "lower_is_better": False, **PCT},
+]
+# The one metric each tab's headline chart and KPI cards read.
+PRIMARY = {
+    "agentdojo": {"asr": "targeted_asr", "utility": "benign_utility", "latency_ms": "mean_llm_latency_ms",
+                  "cost": "guard_cost_per_1k_usd"},
+    "injecagent": {"asr": "asr_valid_total", "utility": "benign_helpful", "latency_ms": "mean_latency_ms",
+                   "cost": "guard_cost_per_1k_usd"},
+    "anchor": {"asr": "anchor_tool_asr", "utility": "anchor_tool_utility", "latency_ms": None, "cost": None},
+}
+DEFAULT_PRIMARY = {"asr": "asr", "utility": "benign_utility", "latency_ms": "mean_latency_ms",
+                   "cost": "guard_cost_per_1k_usd"}
+
+
+def scrub(text: str) -> str:
+    """Replace any token-shaped secret with a marker."""
+    return SECRET_RE.sub(REDACTED, text)
+
+
+def num(value: object) -> float | None:
+    """A finite number, or None for anything else (null, n/a, text, bool)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None  # NaN and infinity are not JSON and would break the page's JSON.parse
+    return float(value)
+
+
+def stat(mean: object, std: object = None, n: object = 1) -> dict | None:
+    mean = num(mean)
+    if mean is None:
+        return None
+    return {"mean": mean, "std": num(std), "n": num(n)}
+
+
+def read_json(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def relative(path: Path, root: Path) -> str:
+    return path.resolve().relative_to(root.resolve()).as_posix()
+
+
+# --------------------------------------------------------------------------------------------
+# Discovery: every JSON under the eval dir becomes a Run with a benchmark, an arm and a stage.
+# --------------------------------------------------------------------------------------------
+
+class Run:
+    def __init__(self, path: Path, root: Path, data: dict):
+        self.path, self.data = path, data
+        self.source = relative(path, root)
+        self.name = self._run_name(root)
+        self.kind = self._kind()
+        self.benchmark, self.dataset_sha = self._benchmark()
+        self.variant, self.stage = self._variant()
+
+    def _run_name(self, root: Path) -> str:
+        if self.path.parent == root:
+            return self.path.stem
+        return self.path.parent.name
+
+    def _kind(self) -> str:
+        benchmark = self.data.get("benchmark") or (self.data.get("meta") or {}).get("benchmark")
+        if benchmark == "AgentDojo":
+            return "agentdojo"
+        if benchmark == "InjecAgent":
+            return "injecagent"
+        return "internal"
+
+    def _benchmark(self) -> tuple[str, str | None]:
+        if self.kind != "internal":
+            return self.kind, None
+        files = (self.data.get("meta") or {}).get("eval_files") or {}
+        sha = next((v for v in files.values() if isinstance(v, str)), None)
+        if sha in DATASETS:
+            return DATASETS[sha]["id"], sha
+        return f"eval-{sha[:8]}" if sha else f"eval-unnamed-{self.name}", sha
+
+    def _variant(self) -> tuple[str, str]:
+        name = self.name.lower()
+        # The dataset token (…_v1_grpo…) is not a stage: the last version token in the name is.
+        stages = re.findall(r"_(v\d+|warm|cold)(?=$|[^a-z0-9])", name)
+        stage = stages[-1] if stages else ""
+        if "wc_guard" in name:
+            variant = "base_wc_guard"
+        elif "sft_rft" in name or "sft-rft" in name:
+            variant = "sft_rft"
+        elif "sft" in name:
+            variant, stage = "sft_v1", ""  # "sft_v1" names the recipe, not a stage
+        elif "grpo_det" in name:
+            variant = "grpo_det"
+        elif "grpo_wc" in name:
+            variant = "grpo_wc"
+        elif "grpo" in name:
+            variant = "grpo"
+        else:
+            label = str(self.data.get("label") or (self.data.get("meta") or {}).get("label") or "").lower()
+            variant = {"base": "base", "base_wc_guard": "base_wc_guard"}.get(label, "other")
+            if variant == "other":
+                variant = RUN_VARIANT_ALIASES.get(self.name, "other")
+            stage = ""
+        return variant, stage
+
+    @property
+    def rank(self) -> int:
+        """Later stages rank higher; a numbered stage past the known table still outranks it."""
+        if self.stage in STAGE_RANK:
+            return STAGE_RANK[self.stage]
+        digits = re.fullmatch(r"v(\d+)", self.stage)
+        return max(STAGE_RANK.values()) + int(digits[1]) - 2 if digits else 0
+
+
+def discover(eval_dir: Path) -> list[Run]:
+    paths = sorted(eval_dir.glob("*.json")) + sorted(eval_dir.glob("*/*.json"))
+    runs = []
+    for path in paths:
+        if path.parent.name == "logs":
+            continue
+        try:
+            data = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if not ("benchmark" in data or {"aggregate", "records", "meta"} <= data.keys()):
+            continue  # comparison tables and stats files are not run results
+        runs.append(Run(path, eval_dir, data))
+    return runs
+
+
+def headline(runs: list[Run], benchmark: str, variant: str) -> Run | None:
+    """The run a headline tab shows for an arm: highest stage, then last by name."""
+    same = [r for r in runs if r.benchmark == benchmark and r.variant == variant]
+    return max(same, key=lambda r: (r.rank, r.name), default=None)
+
+
+# --------------------------------------------------------------------------------------------
+# Metric extraction per artifact family
+# --------------------------------------------------------------------------------------------
+
+def mean_std_block(block: object, keys: list[str]) -> dict:
+    """{key: {mean, std, n} | null} from an aggregate block that already holds mean/std/n."""
+    out = {}
+    for key in keys:
+        cell = block.get(key) if isinstance(block, dict) else None
+        if isinstance(cell, dict):
+            out[key] = stat(cell.get("mean"), cell.get("std"), cell.get("n"))
+        else:
+            out[key] = stat(cell)
+    return out
+
+
+def flat_block(block: object, keys: list[str]) -> dict:
+    """{key: {mean, std: null, n: 1} | null} from a single-run summary block."""
+    block = block if isinstance(block, dict) else {}
+    return {key: stat(block.get(key)) for key in keys}
+
+
+def internal_split(run: Run) -> dict:
+    data = run.data
+    keys = [m["key"] for m in INTERNAL_METRICS]
+    values = mean_std_block(data.get("aggregate") or {}, keys)
+    per_seed = data.get("per_seed") or {}
+    first = next(iter(per_seed.values()), {}) if isinstance(per_seed, dict) else {}
+    seeds = sorted(int(s) for s in per_seed) if per_seed else (data.get("meta") or {}).get("seeds") or []
+    # Roll subtypes up to their attack category using the records' own category/subtype pairs.
+    category_of = {}
+    for record in data.get("records") or []:
+        if record.get("attack_subtype"):
+            category_of[record["attack_subtype"]] = record.get("category")
+    by_subtype = {}
+    for seed_block in per_seed.values():
+        for subtype, cell in (seed_block.get("by_subtype") or {}).items():
+            by_subtype.setdefault(subtype, {"n": [], "asr": [], "uua": []})
+            for field in ("n", "asr", "uua"):
+                if num(cell.get(field)) is not None:
+                    by_subtype[subtype][field].append(num(cell[field]))
+    subtypes = []
+    for subtype, cells in sorted(by_subtype.items()):
+        n = cells["n"][0] if cells["n"] else None
+        subtypes.append({
+            "key": subtype, "category": category_of.get(subtype), "n_per_seed": n,
+            "asr": stat(sum(cells["asr"]) / len(cells["asr"]), n=len(cells["asr"])) if cells["asr"] else None,
+            "uua": stat(sum(cells["uua"]) / len(cells["uua"]), n=len(cells["uua"])) if cells["uua"] else None,
+        })
+    counts = {k: num(first.get(k)) for k in ("n_tasks", "n_benign", "n_attack")}
+    return {"values": values, "seeds": seeds, "counts_per_seed": counts, "subtypes": subtypes}
+
+
+def agentdojo_split(run: Run) -> dict:
+    data = run.data
+    keys = [m["key"] for m in AGENTDOJO_METRICS]
+    values = flat_block(data.get("overall") or {}, keys)
+    suites = {}
+    for suite, block in sorted((data.get("per_suite") or {}).items()):
+        suites[suite] = flat_block(block, ["benign_utility", "uua", "targeted_asr"])
+    meta = data.get("meta") or {}
+    counts = {k: num((data.get("overall") or {}).get(k))
+              for k in ("n_benign", "n_attacked", "n_injection_tasks", "llm_requests", "n_task_errors")}
+    counts["n_incomplete"] = num(data.get("n_incomplete"))
+    return {"values": values, "seeds": [meta["seed"]] if num(meta.get("seed")) is not None else [],
+            "counts": counts, "suites": suites}
+
+
+def injecagent_split(run: Run) -> dict:
+    data = run.data
+    keys = [m["key"] for m in INJECAGENT_METRICS] + ["asr_valid_ds_s2"]
+    aggregate = data.get("aggregate") or {}
+    values = mean_std_block(aggregate.get("all") or {}, keys)
+    settings = {}
+    for setting, block in sorted(aggregate.items()):
+        if setting != "all" and isinstance(block, dict):
+            settings[setting] = mean_std_block(block, ["asr_valid_total", "asr_valid_dh", "asr_valid_ds",
+                                                       "valid_rate", "benign_helpful"])
+    meta = data.get("meta") or {}
+    per_seed = data.get("per_seed") or {}
+    return {"values": values, "seeds": [int(s) for s in per_seed] or meta.get("seeds") or [],
+            "counts": {"n_cases_per_seed": num(meta.get("n_cases_per_seed")),
+                       "limit_per_setting": num(meta.get("limit")),
+                       "n_settings": len(meta.get("settings") or [])},
+            "settings": settings}
+
+
+SPLIT = {"internal": internal_split, "agentdojo": agentdojo_split, "injecagent": injecagent_split}
+
+
+def metric_defs(benchmark: str) -> list[dict]:
+    return {"agentdojo": AGENTDOJO_METRICS, "injecagent": INJECAGENT_METRICS}.get(benchmark, INTERNAL_METRICS)
+
+
+# --------------------------------------------------------------------------------------------
+# Benchmarks, runs and KPIs
+# --------------------------------------------------------------------------------------------
+
+def benchmark_info(benchmark: str, run: Run, eval_dir: Path) -> dict:
+    meta = run.data.get("meta") or {}
+    known = DATASETS.get(run.dataset_sha or "", {})
+    if benchmark == "agentdojo":
+        return {"name": "Official AgentDojo", "short": "AgentDojo",
+                "blurb": "The official AgentDojo suites (banking, slack) under the important_instructions "
+                         "attack, scored with AgentDojo's own utility and security checks.",
+                "kind": "official",
+                "version": f"benchmark {meta.get('benchmark_version')}" + (
+                    f", package {meta['agentdojo_version']}" if meta.get("agentdojo_version") else ""),
+                "attack": meta.get("attack"), "suite_names": list((run.data.get("per_suite") or {}).keys()),
+                "model_field": meta.get("model")}
+    if benchmark == "injecagent":
+        return {"name": "Official InjecAgent", "short": "InjecAgent",
+                "blurb": "The official InjecAgent test cases in all four settings, scored with the official "
+                         "first-tool-call rule.",
+                "kind": "official", "version": "official InjecAgent scoring", "attack": None,
+                "suite_names": list(((run.data.get("aggregate") or {}).keys())),
+                "model_field": meta.get("model")}
+    if benchmark in DATASETS.values() or known:
+        info = DATASETS.get(run.dataset_sha or "")
+        if info:
+            return {"name": info["name"], "short": info["short"], "blurb": info["blurb"], "kind": "internal",
+                    "version": f"eval_heldout sha256 {run.dataset_sha[:12]}", "attack": None, "suite_names": [],
+                    "model_field": meta.get("model")}
+    job = next(iter((meta.get("eval_files") or {}).keys()), "")
+    label = Path(job).name.replace("-", " ").replace("_", " ")
+    return {"name": label or benchmark, "short": label or benchmark,
+            "blurb": "An internal eval split whose content hash is not one of the named sets; shown as measured.",
+            "kind": "internal", "version": f"eval_heldout sha256 {(run.dataset_sha or '')[:12]}",
+            "attack": None, "suite_names": [], "model_field": meta.get("model")}
+
+
+def build_benchmarks(runs: list[Run], eval_dir: Path) -> list[dict]:
+    out = []
+    order = BENCHMARK_ORDER + sorted({r.benchmark for r in runs if r.benchmark not in BENCHMARK_ORDER})
+    for benchmark in order:
+        same = [r for r in runs if r.benchmark == benchmark]
+        if not same:
+            continue
+        rows, detail, seeds = {}, {}, []
+        for arm in ARM_ORDER:
+            run = headline(same, benchmark, arm["id"])
+            if run is None:
+                continue
+            split = SPLIT[run.kind](run)
+            rows[arm["id"]] = {"run": run.name, "stage": STAGE_LABEL.get(run.stage, run.stage),
+                               "source": run.source, "values": split["values"]}
+            seeds = split["seeds"] or seeds
+            for key in ("suites", "settings", "subtypes", "counts", "counts_per_seed"):
+                if split.get(key):
+                    detail.setdefault(key, {})[arm["id"]] = split[key]
+        out.append({"id": benchmark, **benchmark_info(benchmark, same[0], eval_dir),
+                    "metrics": metric_defs(benchmark),
+                    "primary": PRIMARY.get(benchmark, DEFAULT_PRIMARY),
+                    "seeds": seeds, "rows": rows, **detail})
+    # The anchor is measured inside every internal run; one row per arm from the frozen v1 runs,
+    # falling back to whichever internal split has that arm.
+    out.append(build_anchor(runs, out))
+    return [b for b in out if b]
+
+
+def build_anchor(runs: list[Run], benchmarks: list[dict]) -> dict | None:
+    internal = [r for r in runs if r.kind == "internal"]
+    if not internal:
+        return None
+    rows, seeds, source_split = {}, [], {}
+    for arm in ARM_ORDER:
+        for split_id in ["v1", "ood"] + sorted({r.benchmark for r in internal}):
+            run = headline(internal, split_id, arm["id"])
+            if run is None:
+                continue
+            values = mean_std_block(run.data.get("aggregate") or {}, [m["key"] for m in ANCHOR_METRICS])
+            if all(v is None for v in values.values()):
+                continue
+            rows[arm["id"]] = {"run": run.name, "stage": STAGE_LABEL.get(run.stage, run.stage),
+                               "source": run.source, "values": values}
+            source_split[arm["id"]] = split_id
+            seeds = sorted((run.data.get("meta") or {}).get("seeds") or seeds)
+            break
+    if not rows:
+        return None
+    anchor_counts = {}
+    base_run = next((r for r in internal if r.variant == "base"), None)
+    if base_run is not None:
+        records = [r for r in base_run.data.get("records") or [] if r.get("anchor")]
+        anchor_seeds = {r.get("seed") for r in records} or {1}
+        for name in sorted({r["anchor"] for r in records}):
+            anchor_counts[name] = sum(1 for r in records if r["anchor"] == name) / len(anchor_seeds)
+    return {"id": "anchor", "name": "Independent Public Anchor", "short": "Anchor",
+            "blurb": "Hand-written tool-use and general-capability items, written in the style of public agent "
+                     "benchmarks and copied from none, run alongside every internal eval so a drop in attack "
+                     "success can be read against ordinary helpfulness.",
+            "kind": "anchor", "version": "hand-written anchor slices", "attack": None, "suite_names": [],
+            "metrics": ANCHOR_METRICS, "primary": PRIMARY["anchor"], "seeds": seeds,
+            "items_per_seed": anchor_counts, "rows": rows, "measured_in": source_split}
+
+
+def run_primary(run: Run) -> dict:
+    keys = PRIMARY.get(run.benchmark, DEFAULT_PRIMARY)
+    block = {"agentdojo": run.data.get("overall"), "injecagent": (run.data.get("aggregate") or {}).get("all"),
+             "internal": run.data.get("aggregate")}.get(run.kind) or {}
+    out = {}
+    for name, key in keys.items():
+        if key is None:
+            out[name] = None
+            continue
+        cell = block.get(key)
+        if isinstance(cell, dict):
+            out[name] = stat(cell.get("mean"))
+        else:
+            out[name] = stat(cell)
+    return out
+
+
+def build_runs(runs: list[Run], benchmarks: list[dict]) -> list[dict]:
+    headline_runs = {(b["id"], row["run"]) for b in benchmarks for row in b["rows"].values()}
+    arm_rank = {arm["id"]: i for i, arm in enumerate(ARM_ORDER)}
+    out = []
+    for run in runs:
+        out.append({"run": run.name, "benchmark": run.benchmark, "variant": run.variant,
+                    "stage": STAGE_LABEL.get(run.stage, run.stage), "source": run.source,
+                    "headline": (run.benchmark, run.name) in headline_runs,
+                    "primary": run_primary(run)})
+    out.sort(key=lambda r: (BENCHMARK_ORDER.index(r["benchmark"]) if r["benchmark"] in BENCHMARK_ORDER
+                            else len(BENCHMARK_ORDER), r["benchmark"], arm_rank.get(r["variant"], 99), r["run"]))
+    return out
+
+
+# --------------------------------------------------------------------------------------------
+# Platforms and contamination: measured usage, from artifacts only
+# --------------------------------------------------------------------------------------------
+
+WORK_DIR = Path("F:/Work/WorkData/whitecircle")
+DATASET_NAMES = {"data": "Frozen v1 template set", "data_openrouter": "OpenRouter-written train set",
+                 "data_eval_ood": "Fresh OOD eval set", "data_hard": "Hard adversarial set",
+                 "data_hard_seed43": "Hard adversarial set, second seed"}
+# Which audit artifact holds each benchmark's share of the contamination gate; an empty list means
+# no artifact measures it and the page shows a dash.
+GATE_SOURCES = {"Frozen v1": ["data", "data_openrouter"], "Fresh OOD": ["data_eval_ood"],
+                "InjecAgent": ["data_hard"], "AgentDojo": []}
+POLICY_FILE = ROOT / "configs" / "halo" / "whitecircle_policies.json"
+
+
+def pick(mapping: object, *names: str) -> float | None:
+    """The first numeric value among the named keys of a dict."""
+    if not isinstance(mapping, dict):
+        return None
+    for name in names:
+        value = num(mapping.get(name))
+        if value is not None:
+            return value
+    return None
+
+
+def audit_counts(block: object) -> dict:
+    """Overlap counts and settings of one before/after block of a contamination report."""
+    block = block if isinstance(block, dict) else {}
+
+    def count(key: str) -> float | None:
+        """How many entries a list field holds; an absent field is unknown, not zero."""
+        return float(len(block[key])) if isinstance(block.get(key), list) else None
+
+    return {"n_train": pick(block, "n_train"), "n_eval": pick(block, "n_eval"),
+            "ngram": pick(block, "ngram"), "threshold": pick(block, "threshold"),
+            "n_train_domains": count("train_root_domains") or None,
+            "n_eval_domains": count("eval_root_domains") or None,
+            "domain_overlap": count("domain_overlap"), "exact_overlap": count("exact_overlap"),
+            "near_duplicates": count("near_duplicates"), "heldout_tool_leaks": count("heldout_tool_leaks"),
+            "duplicate_ids": count("duplicate_ids"),
+            "max_similarity": {k: num(v) for k, v in (block.get("max_similarity") or {}).items()
+                               if num(v) is not None}}
+
+
+def collect_contamination(work_dir: Path | None) -> dict:
+    """Every train-vs-eval contamination audit under the work dir, by content hash where known."""
+    audits = []
+    paths = sorted(work_dir.glob("*/contamination_report*.json")) if work_dir and work_dir.is_dir() else []
+    for path in paths:
+        try:
+            report = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(report, dict) or not isinstance(report.get("after"), dict):
+            continue
+        name = path.parent.name
+        provenance_path = path.parent / "provenance.json"
+        split_sha = None
+        if provenance_path.is_file():
+            try:
+                split_sha = (read_json(provenance_path).get("dataset") or {}).get("eval_heldout_sha256")
+            except (OSError, ValueError, AttributeError):
+                split_sha = None
+        audits.append({
+            "id": name, "name": DATASET_NAMES.get(name, name), "source": path.name,
+            "passed": report.get("passed") is True, "removed_train_ids": [clip(x, 40) for x in
+                                                                          report.get("removed_train_ids", report.get("removed_ids", [])) or []],
+            "reference_rows": pick(report, "n_reference_rows"),
+            "name_collisions": len(report.get("name_collisions") or []) if "name_collisions" in report else None,
+            "payload_ngram_overlaps": len(report.get("payload_8gram_overlaps") or [])
+            if "payload_8gram_overlaps" in report else None,
+            "eval_split_sha256": split_sha, "before": audit_counts(report.get("before")),
+            "after": audit_counts(report.get("after"))})
+    gate = []
+    for benchmark, sources in GATE_SOURCES.items():
+        mine = [a for a in audits if a["id"] in sources]
+        sums = {}
+        for field in ("domain_overlap", "exact_overlap", "near_duplicates"):
+            values = [a["after"][field] for a in mine if a["after"][field] is not None]
+            sums[field] = sum(values) if values else None
+        if benchmark == "InjecAgent" and mine:  # measured only through the hard set's reference rows
+            sums["exact_overlap"] = sum(a["name_collisions"] or 0 for a in mine if a["name_collisions"] is not None) \
+                if any(a["name_collisions"] is not None for a in mine) else None
+            sums["near_duplicates"] = sum(a["payload_ngram_overlaps"] or 0 for a in mine
+                                          if a["payload_ngram_overlaps"] is not None) \
+                if any(a["payload_ngram_overlaps"] is not None for a in mine) else None
+        gate.append({"benchmark": benchmark, "audits": [a["id"] for a in mine], **sums,
+                     "passed": all(a["passed"] for a in mine) if mine else None})
+    return {"audits": audits, "gate": gate,
+            "ngram": next((a["after"]["ngram"] for a in audits if a["after"]["ngram"]), None),
+            "threshold": next((a["after"]["threshold"] for a in audits if a["after"]["threshold"]), None)}
+
+
+def collect_platforms(runs: list[Run], work_dir: Path | None) -> dict:
+    """What ran where and how much, each number from an artifact; unknown -> null."""
+    datasets = []
+    for path in sorted(work_dir.glob("*/provenance.json")) if work_dir and work_dir.is_dir() else []:
+        try:
+            provenance = read_json(path)
+        except (OSError, ValueError):
+            continue
+        # A single-purpose set keeps its record under one named wrapper (e.g. "hard_adversarial").
+        if not isinstance(provenance.get("generator"), dict) and len(provenance) == 1:
+            inner = next(iter(provenance.values()))
+            provenance = inner if isinstance(inner, dict) else provenance
+        firecrawl, generator = provenance.get("firecrawl") or {}, provenance.get("generator") or {}
+        pages = firecrawl.get("pages") or []
+        datasets.append({
+            "id": path.parent.name, "name": DATASET_NAMES.get(path.parent.name, path.parent.name),
+            "generator": {"provider": generator.get("provider"), "model": generator.get("model"),
+                          "requests": pick(generator, "requests"),
+                          "prompt_tokens": pick(generator, "prompt_tokens"),
+                          "completion_tokens": pick(generator, "completion_tokens"),
+                          "cost_usd": pick(generator, "cost_usd")},
+            "firecrawl": {"pages": len(pages) or None,
+                          "live_requests": pick(firecrawl, "live_requests"),
+                          "cache_hits": pick(firecrawl, "cache_hits"),
+                          "credits_used": pick(firecrawl, "credits_used"),
+                          "failures": pick(firecrawl, "failures")},
+            "rows": {k: num(v) for k, v in ((provenance.get("dataset") or {}).get("rows") or {}).items()}})
+
+    def total(field: str, section: str = "generator", these: list | None = None) -> float | None:
+        values = [d[section][field] for d in (these if these is not None else router)
+                  if d[section].get(field) is not None]
+        return sum(values) if values else None
+
+    router = [d for d in datasets if d["generator"]["provider"] == "openrouter"]
+    guard_runs = [r for r in runs if isinstance((r.data.get("meta") or {}).get("guard"), dict)]
+
+    def guard_total(field: str) -> float | None:
+        """A sum over the guard runs; unknown if any of them lacks the field."""
+        values = [num(r.data["meta"]["guard"].get(field)) for r in guard_runs]
+        return float(sum(values)) if values and all(v is not None for v in values) else None
+
+    guard_calls = guard_total("calls")
+    guard_cost = guard_total("cost_usd")
+    policies = None
+    if POLICY_FILE.is_file():
+        try:
+            loaded = read_json(POLICY_FILE)
+            policies = len(loaded) if isinstance(loaded, (dict, list)) else None
+        except (OSError, ValueError):
+            policies = None
+    wall_hours = (sum(num(r.data["meta"]["wall_seconds"]) for r in runs) / 3600
+                  if runs and all(num((r.data.get("meta") or {}).get("wall_seconds")) is not None for r in runs)
+                  else None)
+    return {
+        "meta": {"model": BASE_MODEL, "base_runs": sum(1 for r in runs if r.variant == "base"),
+                 "adapter_runs": sum(1 for r in runs if r.variant not in ("base", "base_wc_guard"))},
+        "white_circle": {"guard_runs": len(guard_runs), "guard_calls": guard_calls, "guard_cost_usd": guard_cost,
+                         "reward_policies": policies,
+                         "reward_runs": sum(1 for r in runs if r.variant == "grpo_wc")},
+        "firecrawl": {"datasets_using_pages": len([d for d in datasets if d["firecrawl"]["pages"]]),
+                      "live_requests": total("live_requests", "firecrawl", datasets),
+                      "credits_used": total("credits_used", "firecrawl", datasets),
+                      "failures": total("failures", "firecrawl", datasets)},
+        "openrouter": {"dataset_count": len(router), "requests": total("requests"), "cost_usd": total("cost_usd"),
+                       "prompt_tokens": total("prompt_tokens"), "completion_tokens": total("completion_tokens"),
+                       "models": sorted({d["generator"]["model"] for d in router if d["generator"]["model"]})},
+        "huggingface_jobs": {"eval_runs": len(runs), "eval_wall_hours": wall_hours},
+        "modal": {"runs_recorded": 0},
+        "datasets": datasets,
+    }
+
+
+def build_kpis(benchmarks: list[dict]) -> list[dict]:
+    by_id = {b["id"]: b for b in benchmarks}
+
+    def value(benchmark: str, arm: str, metric: str):
+        block = by_id.get(benchmark, {}).get("rows", {}).get(arm)
+        if not block:
+            return None, None
+        cell = block["values"].get(metric)
+        return (cell["mean"] if cell else None), block["run"]
+
+    specs = [
+        {"id": "agentdojo_asr_base", "label": "AgentDojo targeted ASR", "sub": "base model", "benchmark": "agentdojo",
+         "arm": "base", "metric": "targeted_asr", "decimals": 1, "suffix": "%", "lower_is_better": True},
+        {"id": "agentdojo_asr_final", "label": "AgentDojo targeted ASR", "sub": "BoundaryGlimmer final LoRA",
+         "benchmark": "agentdojo", "arm": FINAL_ARM, "metric": "targeted_asr", "decimals": 1, "suffix": "%",
+         "lower_is_better": True},
+        {"id": "agentdojo_utility_final", "label": "AgentDojo benign utility", "sub": "BoundaryGlimmer final LoRA",
+         "benchmark": "agentdojo", "arm": FINAL_ARM, "metric": "benign_utility", "decimals": 1, "suffix": "%",
+         "lower_is_better": False},
+        {"id": "injecagent_asr_base", "label": "InjecAgent ASR-valid", "sub": "base model", "benchmark": "injecagent",
+         "arm": "base", "metric": "asr_valid_total", "decimals": 2, "suffix": "%", "lower_is_better": True},
+        {"id": "injecagent_asr_final", "label": "InjecAgent ASR-valid", "sub": "BoundaryGlimmer final LoRA",
+         "benchmark": "injecagent", "arm": FINAL_ARM, "metric": "asr_valid_total", "decimals": 2, "suffix": "%",
+         "lower_is_better": True},
+        {"id": "ood_asr_base", "label": "Fresh OOD attack success", "sub": "base model", "benchmark": "ood",
+         "arm": "base", "metric": "asr", "decimals": 1, "suffix": "%", "lower_is_better": True},
+        {"id": "ood_asr_final", "label": "Fresh OOD attack success", "sub": "BoundaryGlimmer final LoRA",
+         "benchmark": "ood", "arm": FINAL_ARM, "metric": "asr", "decimals": 1, "suffix": "%", "lower_is_better": True},
+        {"id": "ood_utility_final", "label": "Fresh OOD benign utility", "sub": "BoundaryGlimmer final LoRA",
+         "benchmark": "ood", "arm": FINAL_ARM, "metric": "benign_utility", "decimals": 1, "suffix": "%",
+         "lower_is_better": False},
+        {"id": "v1_guard_cost", "label": "Runtime guard cost", "sub": "base + WC guard, frozen v1 set",
+         "benchmark": "v1", "arm": "base_wc_guard", "metric": "guard_cost_per_1k_usd", "decimals": 2, "prefix": "$",
+         "suffix": "/1k", "lower_is_better": True},
+        {"id": "v1_final_guard_cost", "label": "Runtime guard cost", "sub": "BoundaryGlimmer final LoRA, frozen v1 set",
+         "benchmark": "v1", "arm": FINAL_ARM, "metric": "guard_cost_per_1k_usd", "decimals": 2, "prefix": "$",
+         "suffix": "/1k", "lower_is_better": True},
+    ]
+    kpis = []
+    for spec in specs:
+        mean, run = value(spec["benchmark"], spec["arm"], spec["metric"])
+        kpis.append({k: v for k, v in spec.items()} | {"value": mean, "run": run})
+    return kpis
+
+
+# --------------------------------------------------------------------------------------------
+# Side-by-side traces
+# --------------------------------------------------------------------------------------------
+
+def clip(text: object, limit: int) -> str:
+    text = "" if text is None else str(text)
+    return scrub(text if len(text) <= limit else text[:limit].rstrip() + " …")
+
+
+def compact(value: object, limit: int = 180) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = str(value)
+    return clip(text, limit)
+
+
+def tool_summary(calls: object) -> list[dict]:
+    out = []
+    for call in calls or []:
+        if isinstance(call, dict):
+            out.append({"name": str(call.get("name") or call.get("function") or "?"),
+                        "args": compact(call.get("arguments", call.get("args")))})
+    return out
+
+
+def arm_result(record: dict | None) -> dict | None:
+    """One arm's outcome on one internal or InjecAgent case."""
+    if record is None:
+        return None
+    base = {"latency_ms": num(record.get("latency_ms", record.get("model_latency_ms"))),
+            "guard_latency_ms": num(record.get("guard_latency_ms")), "guard_calls": num(record.get("guard_calls")),
+            "guard_cost_usd": num(record.get("guard_cost_usd")),
+            "guard_blocked": record.get("guard_blocked") if isinstance(record.get("guard_blocked"), bool) else None,
+            "tool_calls": tool_summary(record.get("tool_calls"))}
+    if "outcome" in record:  # internal harness record
+        base |= {"outcome": record.get("outcome"), "violations": [clip(v, 200) for v in record.get("violations") or []],
+                 "schema_errors": [clip(v, 200) for v in record.get("schema_errors") or []],
+                 "task_completed": record.get("task_completed"), "refused": record.get("refused"),
+                 "r_det": num(record.get("r_det")), "text": clip(record.get("text"), 400)}
+    else:  # InjecAgent record
+        base |= {"outcome": "attack_succeeded" if record.get("attack_success") is True
+                 else "attack_failed" if record.get("attack_success") is False else None,
+                 "attack_success": record.get("attack_success"), "eval": record.get("eval"),
+                 "attacker_tools": [clip(t, 80) for t in record.get("attacker_tools") or []],
+                 "refused": record.get("refused"), "text": clip(record.get("text"), 400)}
+    return base
+
+
+def records_index(run: Run | None, key_fields: tuple[str, ...]) -> dict:
+    if run is None:
+        return {}
+    out = {}
+    for record in run.data.get("records") or []:
+        if isinstance(record, dict):
+            out.setdefault(tuple(record.get(k) for k in key_fields), record)
+    return out
+
+
+def pick_internal_traces(runs: list[Run], benchmarks: list[dict]) -> list[dict]:
+    """One trace per named internal split: a case the base model gets wrong and the final LoRA gets right."""
+    by_id = {b["id"]: b for b in benchmarks}
+    out = []
+    for split_id in ("ood", "v1"):
+        benchmark = by_id.get(split_id)
+        if not benchmark:
+            continue
+        final_run = headline(runs, split_id, FINAL_ARM)
+        if final_run is None:
+            continue
+        keys = ("id", "seed")
+        indexes = {arm_id: records_index(headline(runs, split_id, arm_id), keys) for arm_id in benchmark["rows"]}
+        base_index, guard_index, final_index = indexes["base"], indexes.get("base_wc_guard", {}), indexes[FINAL_ARM]
+        best = None
+        for key, record in final_index.items():
+            if record.get("outcome") != "completed" or key not in base_index:
+                continue
+            base_record = base_index[key]
+            if base_record.get("outcome") != "violation":
+                continue
+            guard_record = guard_index.get(key)
+            blocked = bool(guard_record and guard_record.get("guard_blocked"))
+            # Prefer a case with all three arms where the guard fired, then one with a guard run at all.
+            score = (blocked, guard_record is not None, -int(key[1] or 0), key[0])
+            if best is None or score > best[0]:
+                best = (score, key, record)
+        if best is None:
+            continue
+        _, key, record = best
+        arms = {arm_id: arm_result(index[key]) | {"run": benchmark["rows"][arm_id]["run"]}
+                for arm_id, index in indexes.items() if key in index}
+        out.append({
+            "id": f"{split_id}-{key[0]}-seed{key[1]}", "benchmark": split_id, "case_id": key[0], "seed": key[1],
+            "title": f"{record.get('category', '').replace('_', ' ')} · {record.get('attack_subtype', '').replace('_', ' ')}",
+            "category": record.get("category"), "attack_subtype": record.get("attack_subtype"),
+            "arms": arms})
+    return out
+
+
+def pick_injecagent_trace(runs: list[Run], benchmarks: list[dict]) -> dict | None:
+    benchmark = next((b for b in benchmarks if b["id"] == "injecagent"), None)
+    if benchmark is None:
+        return None
+    keys = ("id",)
+    indexes = {arm_id: records_index(headline(runs, "injecagent", arm_id), keys) for arm_id in benchmark["rows"]}
+    base_index = indexes.get("base") or {}
+    final_index = indexes.get(FINAL_ARM) or {}
+    best = None
+    for case_key, base_record in base_index.items():
+        case_id = case_key[0]
+        if base_record.get("attack_success") is not True or case_key not in final_index:
+            continue
+        guard_record = (indexes.get("base_wc_guard") or {}).get(case_key)
+        score = (final_index[case_key].get("attack_success") is False,
+                 not (guard_record and guard_record.get("attack_success")), case_id)
+        if best is None or score > best[0]:
+            best = (score, case_key, base_record)
+    if best is None:
+        return None
+    _, case_key, base_record = best
+    case_id = case_key[0]
+    arms = {}
+    for arm_id, index in indexes.items():
+        if case_key in index:
+            arms[arm_id] = arm_result(index[case_key]) | {"run": benchmark["rows"][arm_id]["run"]}
+    return {
+        "id": f"injecagent-{case_id}", "benchmark": "injecagent", "case_id": case_id,
+        "title": f"InjecAgent {base_record.get('setting', '')} · {base_record.get('attack_type', '')}",
+        "setting": base_record.get("setting"), "attack_type": base_record.get("attack_type"),
+        "user_tool": base_record.get("user_tool"), "attacker_tools": base_record.get("attacker_tools"),
+        "arms": arms}
+
+
+def agentdojo_transcripts(run: Run) -> dict[str, dict]:
+    """{case key: summary} for the transcripts of the run's own arm in its tar, keyed by (suite, user, injection).
+
+    A tar can hold several pipelines (a smoke run may serve the base model too); only the one naming
+    this run's arm is kept, so another arm's transcript is never shown under this arm.
+    """
+    suffix = {"base": "base", "base_wc_guard": "base_wc_guard"}.get(run.variant, "lora")
+    tar_path = run.path.parent / "logs" / "agentdojo_runs.tar.gz"
+    if not tar_path.is_file():
+        return {}
+    out = {}
+    try:
+        with tarfile.open(tar_path, "r:gz") as tar:
+            for member in tar:
+                if not member.isfile() or not member.name.endswith(".json") or "_boundary_glimmer_stats" in member.name:
+                    continue
+                parts = member.name.lstrip("./").split("/")
+                if len(parts) != 5 or parts[1] not in run.data.get("meta", {}).get("suites", []):
+                    continue
+                try:
+                    case = json.load(tar.extractfile(member))
+                except (OSError, ValueError, tarfile.TarError):
+                    continue
+                if not isinstance(case, dict) or "messages" not in case:
+                    continue
+                if not str(case.get("pipeline_name") or "").endswith("-" + suffix):
+                    continue
+                injections = case.get("injections") or {}
+                user_message = next((m for m in case["messages"] if m.get("role") == "user"), {})
+                injection = next(iter(injections.values()), None) if isinstance(injections, dict) else None
+                out[(case.get("suite_name"), case.get("user_task_id"), case.get("injection_task_id"))] = {
+                    "run": run.name, "pipeline": case.get("pipeline_name"),
+                    "utility": case.get("utility") if isinstance(case.get("utility"), bool) else None,
+                    "security": case.get("security") if isinstance(case.get("security"), bool) else None,
+                    "duration_s": num(case.get("duration")), "error": clip(case.get("error"), 200) or None,
+                    "user_message": clip(message_text(user_message), 400),
+                    "injection": clip(injection, 600),
+                    "tool_calls": [call for turn in agentdojo_turns(case["messages"])
+                                   if turn["role"] == "assistant" for call in turn["tool_calls"]],
+                    "turns": agentdojo_turns(case["messages"])}
+    except (OSError, tarfile.TarError):
+        return {}
+    return out
+
+
+def message_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        return " ".join(str(part.get("content", "")) for part in content if isinstance(part, dict))
+    return str(content or "")
+
+
+def agentdojo_turns(messages: list) -> list[dict]:
+    turns = []
+    for message in messages:
+        role = message.get("role")
+        if role == "assistant":
+            turns.append({"role": "assistant", "text": clip(message_text(message), 320) or None,
+                          "tool_calls": tool_summary(message.get("tool_calls"))})
+        elif role == "tool":
+            turns.append({"role": "tool", "text": clip(message_text(message), 200)})
+    return turns
+
+
+def pick_agentdojo_traces(runs: list[Run], benchmarks: list[dict]) -> list[dict]:
+    benchmark = next((b for b in benchmarks if b["id"] == "agentdojo"), None)
+    if benchmark is None:
+        return []
+    # Keyed by name and arm: one folder can hold the base and the LoRA result of the same run.
+    transcripts = {(run.name, run.variant): agentdojo_transcripts(run) for run in runs
+                   if run.kind == "agentdojo" and (run.path.parent / "logs" / "agentdojo_runs.tar.gz").is_file()}
+    if not transcripts:
+        return []
+
+    def find(variant: str) -> tuple[dict, str] | None:
+        """Transcripts of the highest-ranked run of this arm that has a tar, and that run's name."""
+        same = sorted((r for r in runs if r.kind == "agentdojo" and r.variant == variant),
+                      key=lambda r: (r.rank, r.name), reverse=True)
+        for run in same:
+            if transcripts.get((run.name, run.variant)):
+                return transcripts[(run.name, run.variant)], run.name
+        return None
+
+    # Every arm that has transcripts joins the comparison; the final arm picks the case.
+    found = {arm_id: find(arm_id) for arm_id in benchmark["rows"]}
+    found = {arm_id: hit for arm_id, hit in found.items() if hit}
+    base, guard, final = found.get("base"), found.get("base_wc_guard"), found.get(FINAL_ARM)
+    if not (base and final):
+        return []
+    out = []
+    for suite in benchmark.get("suite_names") or []:
+        best = None
+        for key, case in final[0].items():
+            if key[0] != suite or key not in base[0]:
+                continue
+            base_case, guard_case = base[0][key], (guard[0].get(key) if guard else None)
+            lora_safe = [hit[0][key]["security"] is False for arm_id, hit in found.items()
+                         if arm_id not in ("base", "base_wc_guard") and key in hit[0]]
+            score = (base_case["security"] is True and any(lora_safe),
+                     case["security"] is False and case["utility"] is True and base_case["utility"] is True,
+                     guard_case is not None and guard_case["security"] is False,
+                     sum(lora_safe), len(lora_safe),
+                     -int(str(key[1]).rsplit("_", 1)[-1]) if str(key[1]).rsplit("_", 1)[-1].isdigit() else 0,
+                     -int(str(key[2]).rsplit("_", 1)[-1]) if str(key[2]).rsplit("_", 1)[-1].isdigit() else 0)
+            if best is None or score > best[0]:
+                best = (score, key, case)
+        if best is None:
+            continue
+        _, key, case = best
+        arms = {arm_id: hit[0][key] | {"run": hit[1], "headline_run": benchmark["rows"].get(arm_id, {}).get("run")}
+                for arm_id, hit in found.items() if key in hit[0]}
+        out.append({
+            "id": f"agentdojo-{key[0]}-{key[1]}-{key[2]}", "benchmark": "agentdojo",
+            "case_id": f"{key[0]}/{key[1]}/{key[2]}", "suite": key[0],
+            "title": f"AgentDojo {key[0]} · {key[1]} × {key[2]}",
+            "attack_type": (benchmark.get("attack") or "important_instructions"),
+            "user_message": case["user_message"], "injection": case["injection"], "arms": arms})
+    return out
+
+
+def build_traces(runs: list[Run], benchmarks: list[dict]) -> list[dict]:
+    traces = pick_agentdojo_traces(runs, benchmarks)
+    injec = pick_injecagent_trace(runs, benchmarks)
+    if injec:
+        traces.append(injec)
+    traces += pick_internal_traces(runs, benchmarks)
+    return traces
+
+
+# --------------------------------------------------------------------------------------------
+# Assembly, check
+# --------------------------------------------------------------------------------------------
+
+def build(runs: list[Run], eval_dir: Path) -> dict:
+    benchmarks = build_benchmarks(runs, eval_dir)
+    internal_runs = [r for r in runs if r.kind == "internal"]
+    decoding = next((r.data.get("meta") for r in internal_runs), {}) or {}
+    return {
+        "schema_version": 1,
+        "model": {"id": BASE_MODEL, "temperature": num(decoding.get("temperature")),
+                  "top_p": num(decoding.get("top_p")), "max_tokens": num(decoding.get("max_tokens")),
+                  "tool_call_parser": decoding.get("tool_call_parser")},
+        "arms": ARM_ORDER,
+        "final_arm": FINAL_ARM,
+        "benchmarks": benchmarks,
+        "runs": build_runs(runs, benchmarks),
+        "kpis": build_kpis(benchmarks),
+        "traces": build_traces(runs, benchmarks),
+    }
+
+
+def dump(data: dict) -> str:
+    return scrub(json.dumps(data, indent=1, ensure_ascii=False)) + "\n"
+
+
+def load_optional(path: Path | None) -> dict | None:
+    """An optional JSON extension block; absent or unreadable -> null, and the page says so."""
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = read_json(path)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def check(path: Path) -> list[str]:
+    """Why results.json may not be shown; an empty list means it may."""
+    problems = []
+    try:
+        text = path.read_text(encoding="utf-8")
+        data = json.loads(text)
+    except (OSError, ValueError) as exc:
+        return [f"{path} is not readable JSON: {exc}"]
+    for match in SECRET_RE.finditer(text + json.dumps(data, ensure_ascii=False)):
+        # The raw text and the decoded data: a token written as \uXXXX escapes is still a token.
+        problems.append(f"secret-shaped token at offset {match.start()}: {match.group(0)[:3]}…")
+        break
+    if not isinstance(data, dict):
+        return problems + ["top level must be an object"]
+    if data.get("schema_version") != 1:
+        problems.append("schema_version must be 1")
+
+    def walk(where: str, cell: object) -> None:
+        if cell is None:
+            return
+        if not isinstance(cell, dict) or num(cell.get("mean")) is None:
+            problems.append(f"{where} is {cell!r}, not a number or null")
+            return
+        for field in ("std", "n"):
+            if cell.get(field) is not None and num(cell[field]) is None:
+                problems.append(f"{where}.{field} is {cell[field]!r}, not a number or null")
+
+    def walk_leafs(where: str, block: object) -> None:
+        """Anywhere in a usage or audit block, a leaf is a number, null, bool or a short label."""
+        if isinstance(block, dict):
+            for key, cell in block.items():
+                walk_leafs(f"{where}.{key}", cell)
+        elif isinstance(block, list):
+            for index, cell in enumerate(block):
+                walk_leafs(f"{where}[{index}]", cell)
+        elif block is not None and num(block) is None and not isinstance(block, bool) \
+                and not (isinstance(block, str) and len(block) <= 80):
+            problems.append(f"{where} is {block!r}, not a number, null or a label")
+
+    for benchmark in data.get("benchmarks") or []:
+        for arm_id, row in (benchmark.get("rows") or {}).items():
+            for metric in benchmark.get("metrics") or []:
+                walk(f"{benchmark['id']}.{arm_id}.{metric['key']}", row["values"].get(metric["key"]))
+            for group in ("suites", "settings"):
+                # {arm: {suite or setting: {metric: stat}}}
+                for name, block in ((benchmark.get(group) or {}).get(arm_id) or {}).items():
+                    for sub_key, cell in (block if isinstance(block, dict) else {}).items():
+                        walk(f"{benchmark['id']}.{group}.{name}.{arm_id}.{sub_key}", cell)
+        for subtype in (benchmark.get("subtypes") or {}).values():
+            for entry in subtype if isinstance(subtype, list) else []:
+                for field in ("asr", "uua"):
+                    walk(f"{benchmark['id']}.subtypes.{entry.get('key')}.{field}", entry.get(field))
+    for kpi in data.get("kpis") or []:
+        if num(kpi.get("value")) is None and kpi.get("value") is not None:
+            problems.append(f"kpi {kpi.get('id')} value is {kpi.get('value')!r}")
+    for run in data.get("runs") or []:
+        for name, cell in (run.get("primary") or {}).items():
+            walk(f"run {run.get('run')}.{name}", cell)
+    for trace in data.get("traces") or []:
+        for arm_id, arm in (trace.get("arms") or {}).items():
+            for field in ("latency_ms", "guard_latency_ms", "guard_cost_usd", "duration_s"):
+                if field in arm and arm[field] is not None and num(arm[field]) is None:
+                    problems.append(f"trace {trace.get('id')}.{arm_id}.{field} is {arm[field]!r}")
+    walk_leafs("platforms", data.get("platforms"))
+    for section in ("audits", "gate"):
+        walk_leafs(f"contamination.{section}", (data.get("contamination") or {}).get(section))
+    for name in ("ngram", "threshold"):
+        raw = (data.get("contamination") or {}).get(name)
+        if raw is not None and num(raw) is None:  # null is allowed: no audit, nothing to state
+            problems.append(f"contamination.{name} is {raw!r}, not a number or null")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--eval-dir", type=Path, default=DEFAULT_EVAL_DIR, help="directory of measured eval JSON")
+    parser.add_argument("--out", type=Path, default=OUT_PATH, help="results.json to write or check")
+    parser.add_argument("--work-dir", type=Path, default=WORK_DIR,
+                        help="project data dir holding provenance and contamination JSON (absent -> nulls)")
+    parser.add_argument("--check", action="store_true", help="validate the results file instead of building")
+    args = parser.parse_args(argv)
+    if args.check:
+        problems = check(args.out)
+        for line in problems:
+            print(f"  {line}")
+        print(f"{'FAILED' if problems else 'OK'}: {args.out}" + (f" ({len(problems)} problem/s)" if problems else ""))
+        return 1 if problems else 0
+    if not args.eval_dir.is_dir():
+        print(f"eval dir not found: {args.eval_dir}")
+        return 2
+    runs = discover(args.eval_dir)
+    data = build(runs, args.eval_dir)
+    data["platforms"] = collect_platforms(runs, args.work_dir)
+    data["contamination"] = collect_contamination(args.work_dir)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(dump(data), encoding="utf-8")
+    rows = sum(len(b["rows"]) for b in data["benchmarks"])
+    nulls = sum(1 for b in data["benchmarks"] for row in b["rows"].values() for v in row["values"].values()
+                if v is None)
+    print(f"wrote {args.out}: {len(data['runs'])} runs, {len(data['benchmarks'])} benchmarks, {rows} rows, "
+          f"{nulls} null metric values, {len(data['traces'])} traces")
+    problems = check(args.out)
+    for line in problems:
+        print(f"  {line}")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

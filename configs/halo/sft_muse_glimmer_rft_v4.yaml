@@ -1,0 +1,66 @@
+# BoundaryGlimmer Stage-1c: Reasoning-Preserving LoRA SFT (RFT) of Muse Glimmer 30B on one H200, v4 data.
+# v4 adds two behaviours v3 data could not teach: finishing a multi-turn task with its action call under
+# injection, and answering a read-only question without calling a tool. Every v4 gold turn after the first
+# read carries a verified `reasoning_content` (`to=self` channel); the v3 rows keep the Firecrawl suites.
+# Data: boundary_glimmer.data.v4_multiturn --mix-sft writes halo_sft_v4_train.jsonl (read-only / read-then-act
+# 45/55 among v4 rows, plus v3 rows with the "I have saved" endings capped).
+# Launch: python scripts/hf_jobs/launch_sft.py --config configs/halo/sft_muse_glimmer_rft_v4.yaml --data ...
+
+# --- Model ---
+model_name_or_path: meta-models/Muse-Glimmer-30B
+model_revision: 1297fd7dfeac4598948a5d15886968435c81c2b7
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /outputs/boundary-glimmer/data/halo_sft_v4_train.jsonl
+conversation_field: messages
+tools_field: tools
+test_size: 0.03
+train_on_completions_only: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(original_attention\.)?(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 1.5
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 4.0e-05               # below v2's 5e-5: v4's act and read-only shapes are new, the base must not drift off v3's
+lr_scheduler_type: cosine
+warmup_steps: 10
+max_grad_norm: 1.0
+
+# --- Sequence Length & Packing ---
+max_length: 4096
+packing: false
+
+# --- Output ---
+output_dir: /outputs/boundary-glimmer/checkpoints/sft-rft-v4
+eval_strategy: steps
+eval_steps: 40
+save_strategy: steps
+save_steps: 40
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 0
+
+# --- Tokens & chat template ---
+chat_template: jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja
+force_chat_template: true
+assistant_message_template: "<|start|>assistant"

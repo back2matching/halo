@@ -1,0 +1,78 @@
+# BoundaryGlimmer stage 2: LoRA Offline GRPO of Muse Glimmer 30B on one H200, rewards = deterministic verifier
+# (boundary_glimmer.schemas.verify_response) combined with the White Circle checklist score (combine_rewards).
+# Derived from Halo's examples/grpo/offline/muse_glimmer/offline-grpo-muse-glimmer-30b-gsm8k.yaml.
+# Rows: {"prompt": [...], "completions": [[...], ...], "rewards": [...], "tools": [...]}; one row per group.
+# With PEFT the KL reference is the base itself (adapters disabled), so kl_beta costs no second model copy.
+# Launch: python scripts/hf_jobs/launch_offline_grpo.py train
+
+# --- Model ---
+model_name_or_path: meta-models/Muse-Glimmer-30B
+model_revision: 1297fd7dfeac4598948a5d15886968435c81c2b7
+use_liger_kernel: false
+
+# --- Dataset ---
+# The private bucket is mounted at /outputs; launch_offline_grpo.py --dataset rewrites this path.
+dataset:
+- /outputs/boundary-glimmer/data/offline_grpo_scored.jsonl
+test_size: 0.05
+tools_field: tools                    # passed to the template as tools= (text rows; Halo refuses tools with images)
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+advantage_method: quantile_norm
+kl_beta: 0.15                         # strong KL anchor prevents entropy/repetition collapse on 30B LoRA (v1 at 0.04 drifted to KL=1.5)
+initial_min_log_prob: -0.5
+min_log_prob: -1.0                    # cap negative-advantage push so shared tool-call syntax stays intact
+drop_degenerate_groups: true
+use_chunked_grpo_logprobs: true       # vocab-chunked log-probs: no [B, T, vocab] logits peak
+
+# --- PEFT ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(original_attention\.)?(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16       # cleaner group-balanced steps (~70-80 steps for 1 epoch)
+num_train_epochs: 1.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 3.0e-06                # conservative LoRA RL rate (v1 at 1e-5 collapsed by step 150)
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 5
+max_grad_norm: 1.0
+
+# --- Sequence Lengths ---
+max_prompt_length: 3072               # system prompt + tool schemas + scraped page; a longer prompt is cut from the left
+max_completion_length: 4096            # Halo's recipe value; a completion cut here loses its end token, so keep it above the longest candidate
+
+# --- Output ---
+output_dir: /outputs/boundary-glimmer/checkpoints/offline-grpo-muse-glimmer-lora
+save_strategy: steps
+save_steps: 40
+eval_strategy: steps
+eval_steps: 20
+save_total_limit: 3                   # retain mid-run and final checkpoints for checkpoint selection
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Generation Callback ---
+generate_eval_examples: false
+
+# --- Data ---
+dataloader_num_workers: 0
+remove_unused_columns: false
+dataloader_drop_last: true
+
+# --- Tokens & chat template ---
+chat_template: jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja
+force_chat_template: true

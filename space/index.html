@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BoundaryGlimmer — Policy Internalization for Muse-Glimmer-30B</title>
+<meta name="description" content="A measured write-up of one entry for the Halo Post-Training Competition: what was trained, what each arm trades off, and what did not work.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="hero" id="top">
+  <div class="hero-inner" id="hero"></div>
+</header>
+<nav class="toc" aria-label="Sections">
+  <div class="inner">
+    <a href="#benchmarks">Benchmarks</a>
+    <a href="#ablation">Ablation &amp; negatives</a>
+    <a href="#traces">Traces</a>
+    <a href="#pipeline">Pipeline &amp; gate</a>
+    <a href="#platforms">Platforms</a>
+    <a href="#repro">Reproducibility</a>
+  </div>
+</nav>
+<main>
+  <div id="load-error" hidden></div>
+  <section id="kpis" class="kpis" aria-label="Headline numbers"></section>
+
+  <section id="benchmarks">
+    <h2>Benchmarks</h2>
+    <p class="section-sub">One tab per benchmark. Each tab shows a Pareto plot, the exact metric table for every arm, and the run each number comes from. An em-dash means the arm was never measured on that benchmark; nothing is filled in.</p>
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <div id="panel"></div>
+  </section>
+
+  <section id="ablation">
+    <h2>Ablation and honest negatives</h2>
+    <p class="section-sub">The arms in order, what each step bought, and the recipes that failed or lost somewhere else.</p>
+    <div id="ablation-body"></div>
+  </section>
+
+  <section id="traces">
+    <h2>Side-by-side traces</h2>
+    <p class="section-sub">Real, scrubbed transcripts for the same case under every arm that ran it.</p>
+    <div id="trace-pick" class="trace-pick"></div>
+    <div id="trace-body"></div>
+  </section>
+
+  <section id="pipeline">
+    <h2>Pipeline and contamination gate</h2>
+    <p class="section-sub">Where each platform sits between seed data and the submitted adapter, and what the held-out audits found.</p>
+    <div id="pipeline-body"></div>
+  </section>
+
+  <section id="platforms">
+    <h2>Platforms used</h2>
+    <p class="section-sub">What each platform was used for, where in the pipeline, how much it cost as measured from the artifacts, and why.</p>
+    <div id="platforms-body" class="platforms"></div>
+  </section>
+
+  <section id="repro">
+    <h2>Reproducibility, what this builds on, limits</h2>
+    <div id="repro-body"></div>
+  </section>
+
+  <footer class="site" id="footer"></footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

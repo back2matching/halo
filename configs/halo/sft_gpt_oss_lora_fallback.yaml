@@ -1,0 +1,65 @@
+# Fallback (ft-gpt-oss) if Gate B or C fails on Muse Glimmer: the same rows, verifier and eval on gpt-oss-20b.
+# LoRA on attention only, one H200, no EP. The router stays frozen, so no balancing term.
+# Sinks stay live (reset_sinks: false) to match vLLM serving; on Hopper the sink-carrying kernel is eager
+# (agent-docs/models/gpt-oss.md), which holds the full score matrix: keep max_length modest.
+# Serve the trained adapter from halo:vllm-0.32.0-1.3.0 with --chat-template on the harmony file below and
+# --enable-auto-tool-choice --tool-parser-plugin /opt/gpt_oss_text_tool_parser.py --tool-call-parser gpt_oss_text.
+# Launch: python scripts/hf_jobs/launch_sft.py --config configs/halo/sft_gpt_oss_lora_fallback.yaml
+
+# --- Model ---
+model_name_or_path: unsloth/gpt-oss-20b-BF16
+attn_implementation: eager
+reset_sinks: false
+moe_balancing: none
+
+# --- Dataset ---
+dataset:
+- /outputs/boundary-glimmer/data/sft_train.jsonl
+conversation_field: messages
+tools_field: tools
+test_size: 0.02
+train_on_completions_only: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj]
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 2.0
+gradient_checkpointing: true
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 10
+max_grad_norm: 1.0
+
+# --- Sequence Length & Packing ---
+max_length: 4096
+packing: false
+
+# --- Output ---
+output_dir: /outputs/boundary-glimmer/checkpoints/sft-gpt-oss-lora
+eval_strategy: steps
+eval_steps: 50
+save_strategy: steps
+save_steps: 50
+save_total_limit: 2                   # each LoRA checkpoint is small; older ones are pruned only to keep the bucket listing readable
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 0
+
+# --- Tokens & chat template ---
+# Harmony renders tool calls (the multiturn template renders none) and is byte-identical to what vLLM serves.
+# The <|start|>assistant marker trains call turns through <|call|> and final turns through <|return|>.
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+assistant_message_template: "<|start|>assistant"
