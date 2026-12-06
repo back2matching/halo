@@ -25,11 +25,13 @@ client or any spend, so this module imports nothing from Modal at load time.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shlex
 import shutil
 import subprocess
+import time
 import sys
 import re
 import shlex
@@ -420,7 +422,8 @@ def mode_job_script(*, module: str, common_args: str, modes: Sequence[str], out:
     if isinstance(modes, str):  # a raw "--arms base,lora" value; iterating it would run one mode per letter
         modes = [mode.strip() for mode in modes.split(",") if mode.strip()]
     q = shlex.quote
-    lines = ["set -uo pipefail", f"mkdir -p {q(out)}", *serve, f"export PYTHONPATH={CODE}/src", "STATUS=0"]
+    lines = ["set -uo pipefail", *status_open(out), f"mkdir -p {q(out)}", *serve, f"export PYTHONPATH={CODE}/src",
+             "STATUS=0"]
     outs = []
     for mode in modes:
         extra = f" --lora-name {LORA_NAME}" if mode == "lora" else ""
@@ -432,9 +435,84 @@ def mode_job_script(*, module: str, common_args: str, modes: Sequence[str], out:
                      f"--out {q(path)} || STATUS=1")
     lines += [f"python3 -m {module} --compare {' '.join(q(p) for p in outs)} --md-out {q(out + '/' + prefix + 'comparison.md')}"
               " || STATUS=1",
-              f"cp /tmp/vllm.log {q(out + '/vllm_server.log')} || true",
-              "kill $VLLM_PID 2>/dev/null || true", "exit $STATUS"]
+              # vLLM's log and the exit status are written by the EXIT trap
+              *status_close(out)]
     return "\n".join(lines)
+
+
+# A container's script records how it ended next to its results. The client that launched it is the only
+# other witness of its exit code, and after a --detach run it may be gone when the container finishes.
+STATUS_FILE = "exit_status.json"
+
+
+def status_open(out: str) -> list[str]:
+    """A container script's first lines: the clock, then an EXIT trap that copies vLLM's log and writes
+    ``<out>/exit_status.json`` = ``{"exit": <code>, "wall_seconds": <n>}`` on every way out, the early
+    ``exit 1`` lines included. ``status_close`` ends the script."""
+    q = shlex.quote
+    return ["STARTED=$(date +%s)", f"OUT={q(out)}",
+            "trap 'CODE=$?; cp /tmp/vllm.log \"$OUT/vllm_server.log\" 2>/dev/null || true; "
+            'echo "{\\"exit\\": $CODE, \\"wall_seconds\\": $(( $(date +%s) - STARTED ))}" > '
+            "\"$OUT/" + STATUS_FILE + "\"' EXIT"]
+
+
+def status_close(out: str) -> list[str]:
+    """A container script's last lines: stop vLLM, exit with ``$STATUS`` (the EXIT trap records it)."""
+    return ["kill $VLLM_PID 2>/dev/null || true", "exit $STATUS"]
+
+
+def exit_status(out_dir: str) -> dict | None:
+    """What a container's script wrote at its end (``exit``, ``wall_seconds``); None when it never got there,
+    so a container still running, killed, or whose Volume commit is pending reads as not finished."""
+    try:
+        with open(os.path.join(out_dir, STATUS_FILE), encoding="utf-8") as handle:
+            status = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return status if isinstance(status, dict) and isinstance(status.get("exit"), int) else None
+
+
+def status_problem(name: str, out_dir: str) -> str | None:
+    """Why ``name``'s container does not count as finished cleanly, or None when it does."""
+    status = exit_status(out_dir)
+    if status is None:
+        return f"{name} ended without an exit status (still running, killed, or not yet committed)"
+    return f"{name}: exit code {status['exit']}" if status["exit"] else None
+
+
+def spawn_and_wait(function, inputs: Sequence[Sequence], *, limit: float) -> list:
+    """Run one input per container with ``spawn``, wait for each in turn, a line a minute while one runs;
+    a failure comes back as the exception. A spawned call belongs to Modal, not to this client: when the
+    client dies the containers still finish and commit (finish with ``--finalize-only``). A blocking
+    ``starmap`` is cancelled about two minutes after its client goes away, even under ``--detach``
+    (seen live 2026-12-06). ``limit`` is the longest wait, in seconds, for all of them together."""
+    calls = [function.spawn(*args) for args in inputs]
+    deadline, results = time.monotonic() + limit, []
+    for number, call in enumerate(calls, 1):
+        while True:
+            try:
+                results.append(call.get(timeout=60))
+                break
+            except TimeoutError:
+                if time.monotonic() > deadline:
+                    results.append(TimeoutError(f"still running after {limit:g} s"))
+                    break
+                print(f"container {number}/{len(calls)} still running", flush=True)
+            except Exception as exc:  # the container's own failure: a crash, its timeout, a failed commit
+                results.append(exc)
+                break
+    return results
+
+
+def detach_flags(p: argparse.ArgumentParser) -> None:
+    """``--detach`` keeps the app up when this client dies or disconnects, and its containers run as spawned
+    calls that outlive the client (``spawn_and_wait``); ``--finalize-only`` then pools and downloads them."""
+    p.add_argument("--detach", action="store_true",
+                   help="keep the containers running if this process dies or disconnects; "
+                        "finish later with --finalize-only")
+    p.add_argument("--finalize-only", action="store_true",
+                   help="no GPU run: pool and download the results already on the Volume "
+                        "(after --detach, or a lost client)")
 
 
 def pool_seed_results(results: Sequence[Mapping[str, object]]) -> dict:
@@ -536,8 +614,13 @@ CODE_PATHS = f"{CODE}/modal_jobs:{CODE}/hf_jobs:{CODE}/src"
 
 def vllm_image(modal):
     """The Halo vLLM image, as human-docs/modal.md builds it: the Modal client installed into the image
-    (its startup needs grpclib before our code runs), dev routes off, the image's own PYTHONPATH kept."""
+    (its startup needs grpclib before our code runs), dev routes off, our code on PYTHONPATH so the
+    shipped runner module imports (each job script exports its own PYTHONPATH before it serves).
+    The image ships ``python3`` but no ``python`` on PATH, and Modal names an image's interpreter by running
+    ``python``: without the link it refuses every function on the image ("unable to determine the version
+    of Python installed in the Image")."""
     return (modal.Image.from_registry(VLLM_IMAGE).entrypoint([])
+            .run_commands('ln -sf "$(command -v python3)" /usr/local/bin/python')
             .run_commands(f"python3 -m pip install --no-cache-dir 'modal=={modal.__version__}'")
             .env({"VLLM_SERVER_DEV_MODE": "0", "HF_HOME": f"{MOUNT}/hf", "PYTHONPATH": CODE_PATHS})
             .pipe(_add_code))

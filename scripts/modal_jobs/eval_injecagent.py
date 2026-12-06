@@ -208,6 +208,10 @@ def finalize_run(run_dir: str, arms: Sequence[str], groups: Sequence[str]) -> in
         if os.path.isfile(log):
             os.makedirs(os.path.join(run_dir, "logs"), exist_ok=True)
             shutil.move(log, os.path.join(run_dir, "logs", f"{group}-vllm_server.log"))
+        problem = common.status_problem(group, os.path.join(run_dir, group))
+        if problem:  # the client that launched this container may be gone; its own record decides
+            print(problem)
+            status = 1
     return status
 
 
@@ -284,6 +288,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--run-name", help="run folder name (default: injecagent-<UTC timestamp>)")
     p.add_argument("--out-dir", help=f"download folder (default {common.DEFAULT_OUT_ROOT}/<run-name>)")
     p.add_argument("--dry-run", action="store_true", help="validate and print the plan; nothing is uploaded or run")
+    common.detach_flags(p)
     args = p.parse_args(argv)
     if args.parallel_seeds < 0:
         raise SystemExit("--parallel-seeds is 0 (one container per seed) or a number of containers")
@@ -305,7 +310,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     common.modal_env()
     if app is None:
         raise SystemExit(f"this Python has no `modal` client; run with {common.VENV / 'python.exe'}")
-    common.stage_inputs(plan.inputs, dry_run=False)
+    if not args.finalize_only:
+        common.stage_inputs(plan.inputs, dry_run=False)
     missing = common.missing_secrets(plan.secrets)
     if missing:
         raise SystemExit(f"Modal secret(s) missing: {', '.join(missing)}; run "
@@ -313,16 +319,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     modal = common.load_modal()
     secrets = [modal.Secret.from_name(name) for name in plan.secrets]
     status = 0
-    with app.run():
-        results = run_group.with_options(secrets=secrets, timeout=plan.timeout).starmap(
-            [(script,) for _, _, script in plan.groups], return_exceptions=True, wrap_returned_exceptions=False)
-        for (name, _, _), result in zip(plan.groups, results):
-            if isinstance(result, BaseException):
-                print(f"{name}: FAILED {type(result).__name__}: {result}")
-                status = 1
-            elif result:
-                print(f"{name}: exit code {result}")
-                status = 1
+    with app.run(detach=args.detach):
+        if not args.finalize_only:
+            results = common.spawn_and_wait(run_group.with_options(secrets=secrets, timeout=plan.timeout),
+                                            [(script,) for _, _, script in plan.groups], limit=plan.timeout + 600)
+            for (name, _, _), result in zip(plan.groups, results):
+                if isinstance(result, BaseException):
+                    print(f"{name}: FAILED {type(result).__name__}: {result}")
+                    status = 1
+                elif result:
+                    print(f"{name}: exit code {result}")
+                    status = 1
         status |= finalize.with_options().remote(plan.run_dir, plan.arms, [name for name, _, _ in plan.groups])
     status |= common.download(plan.remote_dir, plan.out_dir, dry_run=False)
     print(f"results -> {plan.out_dir}")

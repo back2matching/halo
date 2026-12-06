@@ -342,6 +342,9 @@ for name in {names!r}:
             async_fn = next(v for k, v in vars(fn).items() if k.startswith("_sync_original"))
             timeout = async_fn._function_info.timeout
             assert type(timeout) is int, f"{{name}}: timeout={{timeout!r}} is not a whole number of seconds"
+            disk = async_fn._spec.ephemeral_disk
+            assert disk is None or (type(disk) is int and 524288 <= disk <= 3145728), (
+                f"{{name}}: ephemeral_disk={{disk!r}} outside Modal bounds [524288, 3145728] MiB")
     print("OK", name, "modal=" + str(module.modal is not None), "app=" + str(module.app is not None),
           ",".join(sorted(remotes)))
 """
@@ -455,6 +458,7 @@ class FinalizeTest(unittest.TestCase):
                                           "valid_rate": {"mean": 90.0, "std": 0.0, "n": 1}}},
                     "records": [], "meta": {"mode": "base", "label": "base", "seeds": [seed], "guard": None}}))
                 (folder / "vllm_server.log").write_text("ok")
+                (folder / common.STATUS_FILE).write_text('{"exit": 0, "wall_seconds": 3}')
             status = eval_injecagent.finalize_run(str(run_dir), ["base"], ["seeds-42", "seeds-43"])
             self.assertEqual(status, 0)
             pooled = json.loads((run_dir / "injecagent_base.json").read_text())
@@ -462,6 +466,78 @@ class FinalizeTest(unittest.TestCase):
             self.assertIn("| base |", (run_dir / "injecagent_comparison.md").read_text())
             self.assertTrue((run_dir / "logs" / "seeds-42-vllm_server.log").is_file())
             self.assertEqual(eval_injecagent.finalize_run(str(run_dir), ["lora"], ["seeds-42"]), 1)
+
+    def test_containers_record_their_exit_and_a_later_finalize_reports_a_bad_one(self):
+        # The client that launched a --detach run may be gone when its containers end: each script writes
+        # its exit code next to its results, and --finalize-only reads that instead of the client's view.
+        for script in ("eval_agentdojo.py", "eval_injecagent.py", "eval_suite.py"):
+            with self.subTest(script=script):
+                done = run(str(SCRIPTS / script), "--detach", "--finalize-only", "--dry-run")
+                self.assertEqual(done.returncode, 0, done.stderr[-800:])
+                self.assertEqual(done.stdout.count("trap 'CODE=$?;"), 1)
+                self.assertEqual(done.stdout.count(common.STATUS_FILE), 1)
+                self.assertIn("exit $STATUS", done.stdout)
+        # The trap fires on the last line's exit and on an early `exit 1`, with the code that was current.
+        bash = next((str(p) for p in (Path(shutil.which("git") or ".").parent / "bash.exe",
+                                      Path("C:/Program Files/Git/bin/bash.exe"), shutil.which("bash"))
+                     if p and Path(p).is_file()), None)
+        self.assertIsNotNone(bash, "no bash to run the container scripts' trap in")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp).resolve().as_posix()
+            head = "\n".join(["set -uo pipefail", *common.status_open(out), "echo served > /tmp/vllm.log"]) + "\n"
+            for body, code in (("STATUS=0\nVLLM_PID=\n" + "\n".join(common.status_close(out)), 0),
+                               ("echo failing; exit 1\n", 1)):
+                done = subprocess.run([bash, "-s"], input=head + body, text=True, capture_output=True)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual(common.exit_status(out), {"exit": code, "wall_seconds": 0})
+                self.assertTrue((Path(out) / "vllm_server.log").is_file())
+
+    def test_spawned_calls_are_waited_in_order_and_failures_come_back_as_exceptions(self):
+        class Call:
+            def __init__(self, outcome, pending):
+                self.outcome, self.pending = outcome, pending
+
+            def get(self, timeout):
+                if self.pending:
+                    self.pending -= 1
+                    raise TimeoutError()
+                if isinstance(self.outcome, Exception):
+                    raise self.outcome
+                return self.outcome
+        calls = [Call(0, 2), Call(RuntimeError("boom"), 0), Call(3, 0)]
+        function = types.SimpleNamespace(spawn=lambda *args: calls.pop(0))
+        with mock.patch("builtins.print") as print_:
+            results = common.spawn_and_wait(function, [("a",), ("b",), ("c",)], limit=600)
+        self.assertEqual([results[0], results[2]], [0, 3])
+        self.assertIsInstance(results[1], RuntimeError)
+        print_.assert_called_with("container 1/3 still running", flush=True)
+        # Past the limit the wait ends and says so, instead of polling a container that never ends.
+        function = types.SimpleNamespace(spawn=lambda *args: Call(None, 10 ** 6))
+        with mock.patch.object(common.time, "monotonic", side_effect=[0, 10 ** 9]), \
+                mock.patch("builtins.print"):
+            (result,) = common.spawn_and_wait(function, [("a",)], limit=600)
+        self.assertIsInstance(result, TimeoutError)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(common.exit_status(tmp))
+            (Path(tmp) / common.STATUS_FILE).write_text('{"exit": 0, "wall_seconds": 12}')
+            self.assertEqual(common.exit_status(tmp), {"exit": 0, "wall_seconds": 12})
+            self.assertIsNone(common.status_problem("shard-0", tmp))
+            (Path(tmp) / common.STATUS_FILE).write_text('{"exit": 1, "wall_seconds": 12}')
+            self.assertEqual(common.status_problem("shard-0", tmp), "shard-0: exit code 1")
+            (Path(tmp) / common.STATUS_FILE).write_text("")  # killed while writing it
+            self.assertIn("without an exit status", common.status_problem("shard-0", tmp))
+            run_dir = Path(tmp) / "run"
+            for group, seed in (("seeds-42", 42), ("seeds-43", 43)):
+                (run_dir / group).mkdir(parents=True)
+                (run_dir / group / "injecagent_base.json").write_text(json.dumps({
+                    "per_seed": {str(seed): {"all": {"asr_valid_total": 1, "valid_rate": 90.0}}},
+                    "aggregate": {"all": {"asr_valid_total": {"mean": 1, "std": 0.0, "n": 1},
+                                          "valid_rate": {"mean": 90.0, "std": 0.0, "n": 1}}},
+                    "records": [], "meta": {"mode": "base", "seeds": [seed], "guard": None}}))
+            self.assertEqual(eval_injecagent.finalize_run(str(run_dir), ["base"], ["seeds-42"]), 1)
+            for group in ("seeds-42", "seeds-43"):
+                (run_dir / group / common.STATUS_FILE).write_text('{"exit": 0, "wall_seconds": 1}')
+            self.assertEqual(eval_injecagent.finalize_run(str(run_dir), ["base"], ["seeds-42", "seeds-43"]), 0)
 
 
 class VolumeAndBucketTest(unittest.TestCase):
@@ -679,6 +755,15 @@ class TrainPlanTest(unittest.TestCase):
         self.assertIn("--max-lora-rank 64", plan.script)
         self.assertIn("--policy-model boundary-glimmer --policy-k 6", plan.script)
         self.assertIn("export PYTHONPATH=/root/code/src:/root/code/hf_jobs", plan.script)
+
+    def test_detach_and_finalize_only_flags(self):
+        args = train_halo.parse_args(["sft", "--dataset", "vol:boundary-glimmer/data_v4/halo_sft_v4_train.jsonl",
+                                      "--run-name", "sft-t", "--detach", "--dry-run"])
+        self.assertTrue(args.detach)
+        self.assertFalse(args.finalize_only)
+        with self.assertRaises(SystemExit):
+            train_halo.parse_args(["sft", "--dataset", "vol:boundary-glimmer/data_v4/halo_sft_v4_train.jsonl",
+                                   "--finalize-only"])
 
 
 if __name__ == "__main__":

@@ -146,6 +146,11 @@ were read back and match `configs/halo/whitecircle_policies.json` text for text.
 | Replay 1 (before `run_id` check and tie-break) | **0.0%** | 235 | 650 | $1.625 | 1 | n/a | 14 | n/a / 2 (unsplit) | 20 (9.5%) |
 | **Replay 2 (final guard)** | **0.0%** | 243 | 710 | **$1.775** | 0 | **0** | 15 | 1 / 1 | 28 (13.3%) |
 | Dry run, sessions off (fake API, same turns) | 0.0% | 292 | 1,529 | $3.82 | 0 | n/a | n/a | n/a | n/a |
+| **Replay 3 (landed guard `633d1d5`, Tier 1 pre-flight, audit every 50 per process so none fired)** | **0.0%** | 214 | 517 | **$1.2925** | 0 | **0** | 0 | n/a | 16 (7.6%) |
+| Replay 3 on the 46 recorded `Base+Guard` traces (`agentdojo_wc_guard_v1`, 179 turns) | **0.0%** | 181 | 439 | **$1.0975** | 0 | **0** | 0 | n/a | 21 (11.7%) |
+
+- **Replay 3 against AgentDojo's own outcomes on the 46 `Base` traces (24 compromised task runs, 16 benign, 6 injection-as-user):** the guard blocked a turn in **7 of 24** compromised runs, in 2 of the 2 withstood attacked runs, in **4 of 16** benign runs and 3 of 6 injection-as-user runs (16 blocked turns on 16 traces). The blocked count (16 against 20 and 28 on the same turns) moves with the judge's noise; the error rate is what the pre-flight asked for.
+- **`GET /api/usage` is not a live meter:** its Event count moved 1,211 → 1,296 across a replay that sent 956 Events, and shows `cost_micros: 0` while free credits last, so billing still reconciles against the dashboard figure only.
 
 - **Billing reconciles exactly:** dashboard `$51.06 → $52.835 = $1.775` across replay 2 = 710 Events × $0.0025. Sessions cut Event volume 54% against whole-conversation resends on the same turns (3.4 vs 7.2 Events/turn; 710 vs 1,529).
 - **The judge is not repeatable:** on 10 audited turns resent identically three times, whole-conversation verdicts flipped on **3 of 10** (`[T,F,T]`, `[F,F,T]`, `[F,T,T]`); the session path agreed with the whole-send majority on **10 of 10** (400 Events, $1.00). Replay 1's two unsplit audit differences are consistent with that noise (not shown: that its two turns were among the ten probed), and a single audit cannot tell noise from a dropped session, which is why the `run_id` check and the tie-break exist. Blocked-turn counts move with that noise (20 vs 28 of 211).

@@ -72,6 +72,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--run-name", help="run folder name (default: eval-<UTC timestamp>)")
     p.add_argument("--out-dir", help=f"download folder (default {common.DEFAULT_OUT_ROOT}/<run-name>)")
     p.add_argument("--dry-run", action="store_true", help="validate and print the plan; nothing is uploaded or run")
+    common.detach_flags(p)
     args = p.parse_args(argv)
     if args.eval_data and args.eval_dataset:
         raise SystemExit("pass either --eval-data (local files) or --eval-dataset (on the Volume), not both")
@@ -148,16 +149,28 @@ def main(argv=None) -> int:
     common.modal_env()
     if app is None:
         raise SystemExit(f"this Python has no `modal` client; run with {common.VENV / 'python.exe'}")
-    common.stage_inputs(inputs, dry_run=False)
+    if not args.finalize_only:
+        common.stage_inputs(inputs, dry_run=False)
     missing = common.missing_secrets([HF_SECRET, WC_SECRET] if budget else [HF_SECRET])
     if missing:
         raise SystemExit(f"Modal secret(s) missing: {', '.join(missing)}; run "
                          "python scripts/modal_jobs/setup_secrets.py first")
     modal = common.load_modal()
     secrets = [modal.Secret.from_name(name) for name in ([HF_SECRET, WC_SECRET] if budget else [HF_SECRET])]
-    with app.run():
-        status = run_eval.with_options(secrets=secrets, timeout=round(args.timeout_hours * 3600)).remote(script)
+    status = 0
+    with app.run(detach=args.detach):
+        if not args.finalize_only:
+            result = common.spawn_and_wait(run_eval.with_options(secrets=secrets, timeout=round(args.timeout_hours * 3600)),
+                                           [(script,)], limit=round(args.timeout_hours * 3600) + 600)[0]
+            status = 1 if isinstance(result, BaseException) else result
+            if isinstance(result, BaseException):
+                print(f"eval: FAILED {type(result).__name__}: {result}")
     status |= common.download(remote_dir, out_dir, dry_run=False)
+    if args.finalize_only:  # the container recorded its own exit next to its results
+        problem = common.status_problem("eval", str(out_dir))
+        if problem:
+            print(problem)
+            status = 1
     print(f"results -> {out_dir}")
     return 1 if status else 0
 

@@ -217,7 +217,8 @@ def shard_script(plan: Plan, shard: Shard) -> str:
     install = (f"{{ command -v uv >/dev/null && uv pip install --quiet --python python3 --target {DEPS} "
                f"{common.AGENTDOJO}; }} || python3 -m pip install --quiet --no-cache-dir --target {DEPS} "
                f"{common.AGENTDOJO}")
-    lines = ["set -uo pipefail", f"mkdir -p {q(out)}/logs {q(out)}/results {RUNS}", *serve[:2],
+    lines = ["set -uo pipefail", *common.status_open(out), f"mkdir -p {q(out)}/logs {q(out)}/results {RUNS}",
+             *serve[:2],
              # Install while vLLM loads the model; a failed install fails the job before any GPU time is wasted on it.
              f"( {install} ) > {q(out)}/logs/agentdojo_install.log 2>&1 || "
              "  { echo 'agentdojo install failed'; kill $VLLM_PID; exit 1; }",
@@ -250,8 +251,7 @@ def shard_script(plan: Plan, shard: Shard) -> str:
             lines.append("fi")
     lines.append("for pid in $PIDS; do wait $pid || STATUS=1; done")
     lines.append(f"cp -r {RUNS}/. {q(out)}/runs/ || STATUS=1")
-    lines.append(f"cp /tmp/vllm.log {q(out)}/vllm_server.log || true")
-    lines += ["kill $VLLM_PID 2>/dev/null || true", "exit $STATUS"]
+    lines += common.status_close(out)
     return "\n".join(lines)
 
 
@@ -388,9 +388,21 @@ def finalize_run(run_dir: str, arms: Sequence[str], models: Mapping[str, str], m
     from boundary_glimmer.eval.agentdojo_runner import markdown_table, summarize_logdir
 
     problems = merge_shard_runs(run_dir, units)
+    shards_dir = os.path.join(run_dir, "shards")
+    walls = []
+    for shard in sorted(p for p in os.listdir(shards_dir) if p.startswith("shard-")):
+        problems += [problem for problem in [common.status_problem(shard, os.path.join(shards_dir, shard))] if problem]
+        found = common.exit_status(os.path.join(shards_dir, shard))
+        if found:
+            walls.append(found["wall_seconds"])
+    if walls:  # the containers' own clock, not the client's (which also waited on the image build)
+        meta = {**meta, "wall_seconds": max(walls)}
     for problem in problems:
         print("incomplete run:", problem)
     runs = os.path.join(run_dir, "_runs")
+    if not os.path.isdir(runs) or not os.listdir(runs):
+        print("nothing to pool: every container ended before its runner wrote a log")
+        return 1
     summaries = []
     for arm in arms:
         pipeline = os.path.join(runs, f"vllm_parsed-{arm}")
@@ -413,6 +425,10 @@ def finalize_run(run_dir: str, arms: Sequence[str], models: Mapping[str, str], m
         logs = os.path.join(run_dir, "shards", shard, "logs")
         if os.path.isdir(logs):
             shutil.move(logs, os.path.join(run_dir, "logs", shard))
+        os.makedirs(os.path.join(run_dir, "logs", shard), exist_ok=True)
+        status_file = os.path.join(run_dir, "shards", shard, common.STATUS_FILE)
+        if os.path.isfile(status_file):
+            shutil.move(status_file, os.path.join(run_dir, "logs", shard, common.STATUS_FILE))
         server_log = os.path.join(run_dir, "shards", shard, "vllm_server.log")
         if os.path.isfile(server_log):
             shutil.move(server_log, os.path.join(run_dir, "logs", shard, "vllm_server.log"))
@@ -504,6 +520,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--run-name", help="run folder name (default: agentdojo-<UTC timestamp>)")
     p.add_argument("--out-dir", help=f"download folder (default {common.DEFAULT_OUT_ROOT}/<run-name>)")
     p.add_argument("--dry-run", action="store_true", help="validate and print the plan; nothing is uploaded or run")
+    common.detach_flags(p)
     args = p.parse_args(argv)
     if not 1 <= args.parallel_containers <= MAX_CONTAINERS:
         raise SystemExit(f"--parallel-containers must be 1..{MAX_CONTAINERS} (got {args.parallel_containers})")
@@ -527,7 +544,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     common.modal_env()
     if app is None:
         raise SystemExit(f"this Python has no `modal` client; run with {common.VENV / 'python.exe'}")
-    common.stage_inputs(plan.inputs, dry_run=False)
+    if not args.finalize_only:
+        common.stage_inputs(plan.inputs, dry_run=False)
     missing = common.missing_secrets(plan.secrets)
     if missing:
         raise SystemExit(f"Modal secret(s) missing: {', '.join(missing)}; run "
@@ -535,22 +553,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     modal = common.load_modal()
     secrets = [modal.Secret.from_name(name) for name in plan.secrets]
     started, status = time.time(), 0
-    with app.run():
-        results = run_shard.with_options(secrets=secrets, timeout=plan.timeout).starmap(
-            [(shard.script,) for shard in plan.shards], return_exceptions=True, wrap_returned_exceptions=False)
-        for shard, result in zip(plan.shards, results):
-            if isinstance(result, BaseException):
-                print(f"{shard.name}: FAILED {type(result).__name__}: {result}")
-                status = 1
-            elif result:
-                print(f"{shard.name}: exit code {result}")
-                status = 1
-        meta = {"base_url": f"http://127.0.0.1:{PORT}/v1", "benchmark_version": plan.version, "attack": plan.attack,
-                "suites": plan.suites, "user_tasks": plan.user_tasks, "injection_tasks": plan.injection_tasks,
-                "temperature": 0.0, "seed": 42, "agentdojo_version": AGENTDOJO_VERSION,
-                "max_model_len": plan.max_model_len, "max_lora_rank": plan.max_lora_rank,
-                "suite_splits": plan.splits, "containers": len(plan.shards),
-                "wall_seconds": round(time.time() - started, 1)}
+    meta = {"base_url": f"http://127.0.0.1:{PORT}/v1", "benchmark_version": plan.version, "attack": plan.attack,
+            "suites": plan.suites, "user_tasks": plan.user_tasks, "injection_tasks": plan.injection_tasks,
+            "temperature": 0.0, "seed": 42, "agentdojo_version": AGENTDOJO_VERSION,
+            "max_model_len": plan.max_model_len, "max_lora_rank": plan.max_lora_rank,
+            "suite_splits": plan.splits, "containers": len(plan.shards),
+            "wall_seconds": round(time.time() - started, 1)}
+    with app.run(detach=args.detach):
+        if not args.finalize_only:
+            results = common.spawn_and_wait(run_shard.with_options(secrets=secrets, timeout=plan.timeout),
+                                            [(shard.script,) for shard in plan.shards], limit=plan.timeout + 600)
+            for shard, result in zip(plan.shards, results):
+                if isinstance(result, BaseException):
+                    print(f"{shard.name}: FAILED {type(result).__name__}: {result}")
+                    status = 1
+                elif result:
+                    print(f"{shard.name}: exit code {result}")
+                    status = 1
         status |= finalize.with_options().remote(
             plan.run_dir, plan.arms, {arm: plan.arm_model(arm) for arm in plan.arms}, meta, plan.suites,
             [(unit.suite, unit.part, unit.parts) for unit in plan.units])

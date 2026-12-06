@@ -49,7 +49,7 @@ GRPO_CONFIG = CONFIGS / "offline_grpo_muse_glimmer_lora.yaml"
 KINDS = ("sft", "sample-rollouts", "grpo-offline", "merge")
 WARM_BASE = "/tmp/warm-base"  # merged weights on the container's own disk (60 GB): that job takes the big disk
 MERGED_OUT = "/tmp/merged"
-BIG_DISK_MB = 200 * 1024
+BIG_DISK_MB = 512 * 1024  # Modal ephemeral_disk minimum is 524288 MiB (512 GiB; max 3145728 MiB)
 CPU, MEMORY_MB = 16, 65536
 DEFAULT_HOURS = {"sft": 6.0, "sample-rollouts": 3.0, "grpo-offline": 6.0, "merge": 2.0}
 MAX_HOURS = 24  # whole hours: Modal's timeout is whole seconds and takes an int (a float fails at app.run)
@@ -410,6 +410,7 @@ def _add_common(sp: argparse.ArgumentParser, kind: str) -> None:
     sp.add_argument("--sync", action="store_true", help="also copy the run to the private bucket (--bucket)")
     sp.add_argument("--bucket", default=common.DEFAULT_BUCKET, help="private bucket for --sync")
     sp.add_argument("--dry-run", action="store_true", help="validate and print the plan; nothing is uploaded or run")
+    common.detach_flags(sp)
     sp.set_defaults(kind=kind)
 
 
@@ -485,6 +486,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if not 0 < args.timeout_hours <= MAX_HOURS:
         raise SystemExit(f"--timeout-hours must be in (0, {MAX_HOURS:g}]")
+    if args.finalize_only and not args.run_name:
+        raise SystemExit("--finalize-only needs --run-name (the run folder already on the Volume)")
     return args
 
 
@@ -501,19 +504,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     common.load_env()
     common.modal_env()
-    if app is None:
-        raise SystemExit(f"this Python has no `modal` client; run with {common.VENV / 'python.exe'}")
-    function = run_vllm if plan.image_kind == "vllm" else FUNCTIONS[(plan.gpu, plan.big_disk)]
-    common.stage_inputs(plan.inputs, dry_run=False)
-    missing = common.missing_secrets(plan.secrets)
-    if missing:
-        raise SystemExit(f"Modal secret(s) missing: {', '.join(missing)}; run "
-                         "python scripts/modal_jobs/setup_secrets.py first")
-    modal = common.load_modal()
-    secrets = [modal.Secret.from_name(name) for name in plan.secrets]
-    options: dict[str, object] = {"secrets": secrets, "timeout": plan.timeout}  # the GPU is the decorator's
-    with app.run():
-        status = function.with_options(**options).remote(plan.script)
+    status = 0
+    if not args.finalize_only:
+        if app is None:
+            raise SystemExit(f"this Python has no `modal` client; run with {common.VENV / 'python.exe'}")
+        function = run_vllm if plan.image_kind == "vllm" else FUNCTIONS[(plan.gpu, plan.big_disk)]
+        common.stage_inputs(plan.inputs, dry_run=False)
+        missing = common.missing_secrets(plan.secrets)
+        if missing:
+            raise SystemExit(f"Modal secret(s) missing: {', '.join(missing)}; run "
+                             "python scripts/modal_jobs/setup_secrets.py first")
+        modal = common.load_modal()
+        secrets = [modal.Secret.from_name(name) for name in plan.secrets]
+        options: dict[str, object] = {"secrets": secrets, "timeout": plan.timeout}  # the GPU is the decorator's
+        with app.run(detach=args.detach):
+            result = common.spawn_and_wait(function.with_options(**options), [(plan.script,)],
+                                           limit=plan.timeout + 600)[0]
+        status = 1 if isinstance(result, BaseException) else result
+        if isinstance(result, BaseException):
+            print(f"{plan.kind}: FAILED {type(result).__name__}: {result}")
     if plan.out_dir:
         status |= common.download(plan.remote_out, plan.out_dir, dry_run=False)
     if plan.sync:
