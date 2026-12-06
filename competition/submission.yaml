@@ -141,7 +141,13 @@ builds_on:
   - "https://github.com/uiuc-kang-lab/InjecAgent (eval only)"
 writeup: "https://huggingface.co/spaces/back2matching/boundary-glimmer"   # public, no sign-in, at hand-in
 artifacts: ["space/data/results.json", "docs/EXPERIMENTS.md"]
-agents: []                          # filled from the exported trajectories' model fields at hand-in
+# From the exported trajectories' assistant-message model fields (37 sessions): glm-5.4 894 messages, claude-opus-5-5
+# 348, deepseek-v4.1-flash 238, gemini-4-neon 25 (lead seat, 18 sessions). Re-count if more sessions are exported.
+agents:
+  - {name: "DeepSeek Harness", model: "glm-5.4"}
+  - {name: "DeepSeek Harness", model: "claude-opus-5-5"}
+  - {name: "DeepSeek Harness", model: "deepseek-v4.1-flash"}
+  - {name: "DeepSeek Harness", model: "gemini-4-neon"}
 notes: >-
   Compute: the submitted adapter trained on Hugging Face Jobs (1x H200; both v5 causal twins together $15.42) with
   $0.34 of OpenRouter generation. Modal ran the official AgentDojo matrix ($228.17 of $230). A det-only twin
