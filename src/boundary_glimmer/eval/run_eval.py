@@ -454,6 +454,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--wc-max-eps", "--wc-max-rps", dest="wc_max_eps", type=float, default=8.0)
     p.add_argument("--wc-scope", default="output", choices=["output", "all"])
     p.add_argument("--wc-fail-closed", action="store_true", help="block the turn when the guard errors")
+    p.add_argument("--wc-inline-policies",
+                   help="policy JSON file sent inline via POST /api/events (enables WC guard; scores strictly on inline policies)")
     p.add_argument("--out", default="results.json")
     p.add_argument("--md-out", help="Markdown table path (default: --out with .md)")
     p.add_argument("--no-records", action="store_true", help="omit per-task records from the JSON")
@@ -509,9 +511,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         api_key=os.environ.get(args.api_key_env), temperature=args.temperature, top_p=args.top_p,
                         max_tokens=args.max_tokens, timeout=args.timeout, retries=args.retries)
     guard = None
-    if args.mode == "base_wc_guard":
+    if args.mode == "base_wc_guard" or args.wc_inline_policies:
         guard = WhiteCircleGuard(region=args.wc_region, max_eps=args.wc_max_eps, scope=args.wc_scope,
-                                 fail_closed=args.wc_fail_closed)
+                                 fail_closed=args.wc_fail_closed,
+                                 inline_policies_path=args.wc_inline_policies)
         guard.require_shared_pacer()
     started = time.time()
     result = evaluate(tasks, seeds, client, guard, args.concurrency,

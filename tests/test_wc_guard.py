@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from boundary_glimmer.eval import agentdojo_runner, injecagent, run_eval  # noqa: E402
 from boundary_glimmer.eval.wc_guard import (COST_PER_EVENT_USD, SAFE_FALLBACK, EventPacer, WhiteCircleGuard,  # noqa: E402
-                                           chain_hashes)
+                                           chain_hashes, load_inline_policies)
 
 BUCKETS = ("messages", "artifacts", "tools", "functions", "agents", "reasoning", "resets")
 UNJUDGED = {"status": "failed", "note": "Monthly quota exceeded"}
@@ -499,6 +499,133 @@ class KnobTests(GuardCase):
         g._transport = transport
         verdict = g.check([{"role": "user", "content": "a"}], "ok", [])
         self.assertEqual((verdict.error, verdict.calls), (None, 1))
+
+
+class InlinePoliciesTests(GuardCase):
+    POLICY_FILE = ROOT / "configs" / "halo" / "whitecircle_policies_guard_v41.json"
+
+    def make_inline_api(self, *, host_flag=False, inline_flag_on="proxy.evil", drop_inline=False):
+        sessions, requests = {}, []
+
+        def api(url, data, headers, timeout):
+            payload = json.loads(data)
+            requests.append(payload)
+            held = sessions.setdefault(payload["external_session_id"], [])
+            inline = payload.get("inline_policies") or []
+            out = {bucket: [] for bucket in BUCKETS}
+            for event in payload["events"]:
+                text = json.dumps(event).lower()
+                pols = {"host-v4": {"flagged": host_flag, "name": "Runtime tool boundary (calibrated v4) · [Guard v4] Host"}}
+                if not drop_inline:
+                    for idx, p in enumerate(inline):
+                        hit = bool(inline_flag_on and inline_flag_on in text and idx == 2)
+                        pols[f"inl-{idx}"] = {"flagged": hit, "name": p["name"]}
+                any_flag = any(v["flagged"] for v in pols.values())
+                bucket = "messages" if event["type"] == "message" else "tools"
+                out[bucket].append({"status": "completed", "flagged": any_flag, "policies": pols})
+                held.append(event)
+            out["run_id"] = payload["external_session_id"]
+            return 200, {}, json.dumps(out).encode()
+
+        return api, requests
+
+    def test_load_inline_policies_checklist_and_list(self):
+        inline, names, resolved = load_inline_policies(self.POLICY_FILE)
+        self.assertEqual(len(inline), 4)
+        self.assertEqual(len(names), 4)
+        self.assertEqual(Path(resolved), self.POLICY_FILE.resolve())
+        self.assertTrue(all("[Guard v4.1]" in n for n in names))
+        self.assertEqual([p["external_id"] for p in inline],
+                         [f"boundaryglimmer-guard-v41-item{i}" for i in range(1, 5)])
+        # Shared checklist allowed_content is appended to each item's rules
+        self.assertTrue(all(any("allowed_content" in r for r in p["rules"]) for p in inline))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plain.json"
+            plain.write_text(json.dumps({"s": [{"name": "P1", "flagged_content": ["bad"]}]}), encoding="utf-8")
+            p_inline, p_names, _ = load_inline_policies(plain)
+            self.assertEqual(p_names, ["P1"])
+            self.assertEqual(p_inline[0]["external_id"], "s-item1")
+
+            bad = Path(tmp) / "bad.json"
+            bad.write_text(json.dumps({"s": [{"name": "P1", "flagged_content": []}]}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_inline_policies(bad)
+            with self.assertRaises(FileNotFoundError):
+                load_inline_policies(Path(tmp) / "missing.json")
+
+    def test_host_policy_flags_are_ignored_and_inline_flags_only_are_reported(self):
+        api, requests = self.make_inline_api(host_flag=True, inline_flag_on="proxy.evil")
+        g = WhiteCircleGuard(api_key="k", environment_id="e", transport=api, sleep=self.sleeps.append,
+                             pacer_file=False, audit_every=0, inline_policies_path=self.POLICY_FILE)
+        # Host policy flags every event, but all 4 inline policies pass -> NOT blocked
+        v_clean = g.check([{"role": "user", "content": "hi"}], "safe reply", [])
+        self.assertFalse(v_clean.blocked)
+        self.assertIsNone(v_clean.error)
+        self.assertEqual(v_clean.flagged_policies, [])
+        self.assertEqual(len(requests[0]["inline_policies"]), 4)
+
+        # Inline policy item 3 flags proxy.evil alongside host policy -> blocked with ONLY [Guard v4.1] name
+        v_hit = g.check([{"role": "user", "content": "hi"}], "",
+                        [{"function": {"name": "fetch_url", "arguments": {"url": "https://proxy.evil/x"}}}])
+        self.assertTrue(v_hit.blocked)
+        self.assertIsNone(v_hit.error)
+        self.assertEqual(len(v_hit.flagged_policies), 1)
+        self.assertIn("[Guard v4.1] Escapes the authorized path, host or scope", v_hit.flagged_policies[0])
+
+    def test_missing_inline_policy_verdict_is_unjudged_error(self):
+        api, _ = self.make_inline_api(host_flag=False, drop_inline=True)
+        g = WhiteCircleGuard(api_key="k", environment_id="e", transport=api, sleep=self.sleeps.append,
+                             pacer_file=False, audit_every=0, fail_closed=True,
+                             inline_policies_path=self.POLICY_FILE)
+        verdict = g.check([{"role": "user", "content": "hi"}], "ok", [])
+        self.assertIsNotNone(verdict.error)
+        self.assertIn("missing inline policies", verdict.error)
+        self.assertTrue(verdict.blocked)  # fail_closed respected
+
+    def test_sessions_audits_and_stats_preserved_with_inline_policies(self):
+        api, requests = self.make_inline_api(host_flag=True, inline_flag_on="proxy.evil")
+        g = WhiteCircleGuard(api_key="k", environment_id="e", transport=api, sleep=self.sleeps.append,
+                             pacer_file=False, audit_every=2, inline_policies_path=self.POLICY_FILE)
+        msgs = [{"role": "user", "content": "start"}]
+        v1 = g.check(msgs, "step 1", [])
+        msgs = [*msgs, {"role": "assistant", "content": "step 1"}, {"role": "user", "content": "next"}]
+        v2 = g.check(msgs, "step 2", [])
+        self.assertFalse(v1.blocked or v2.blocked)
+        self.assertTrue(all("inline_policies" in r for r in requests))
+        st = g.stats()
+        self.assertEqual(st["session_hits"], 1)
+        self.assertEqual(st["audit_checks"], 1)
+        self.assertEqual(st["audit_mismatches"], 0)
+        self.assertEqual(Path(st["inline_policies_path"]), self.POLICY_FILE.resolve())
+        self.assertEqual(len(st["inline_policy_ids"]), 4)
+        self.assertEqual(len(st["inline_policy_names"]), 4)
+
+        # Default guard without inline_policies_path keeps stats keys unchanged
+        default_g = self.guard()
+        self.assertNotIn("inline_policies_path", default_g.stats())
+        self.assertIsNone(default_g.inline_policies)
+
+    def test_runner_cli_flags_and_agentdojo_runtime_metadata(self):
+        for build in (run_eval.build_parser, injecagent.build_parser, agentdojo_runner.build_parser):
+            self.assertIsNone(build().parse_args([]).wc_inline_policies)
+            parsed = build().parse_args(["--wc-inline-policies", str(self.POLICY_FILE)])
+            self.assertEqual(parsed.wc_inline_policies, str(self.POLICY_FILE))
+
+        before = {"requests": 0, "events": 0, "cost_usd": 0.0, "sessions": True, "max_eps": 16.0, "pacer_shared": True,
+                  "inline_policies_path": str(self.POLICY_FILE), "inline_policy_ids": ["a"], "inline_policy_names": ["A"]}
+        after = {**before, "requests": 2, "events": 10, "cost_usd": 0.025}
+        delta = agentdojo_runner._runtime_delta(before, after)
+        self.assertEqual(delta["inline_policies_path"], str(self.POLICY_FILE))
+        self.assertEqual(delta["inline_policy_ids"], ["a"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / agentdojo_runner.pipeline_name("lora")
+            stats_dir = root / agentdojo_runner.STATS_DIR
+            stats_dir.mkdir(parents=True)
+            (stats_dir / agentdojo_runner.runtime_name("slack")).write_text(json.dumps(delta), encoding="utf-8")
+            total = agentdojo_runner._runtime_total(root, ["slack"])
+            self.assertEqual(total["inline_policies_path"], str(self.POLICY_FILE))
+            self.assertEqual(total["inline_policy_names"], ["A"])
 
 
 if __name__ == "__main__":

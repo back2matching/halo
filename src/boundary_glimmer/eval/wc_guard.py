@@ -38,6 +38,7 @@ import http.client
 import json
 import os
 import random
+import re
 import sqlite3
 import tempfile
 import threading
@@ -47,6 +48,7 @@ import urllib.request
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from boundary_glimmer.schemas import ToolCall
@@ -292,6 +294,82 @@ def _is_unjudged(result: Mapping[str, Any]) -> bool:
     return result.get("status") == "failed" or result.get("flagged") is None
 
 
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "policy"
+
+
+def _non_empty_strings(value: Any, *, label: str, allow_empty: bool = False) -> list[str]:
+    if (not isinstance(value, list) or (not allow_empty and not value)
+            or not all(isinstance(t, str) and t.strip() for t in value)):
+        raise ValueError(f"{label} must be a {'list' if allow_empty else 'non-empty list'} of non-empty strings")
+    return list(value)
+
+
+def load_inline_policies(path: str | os.PathLike[str]) -> tuple[list[dict[str, Any]], list[str], str]:
+    """Load a White Circle policy JSON file into ``POST /api/events`` ``inline_policies`` entries.
+
+    Supports both Halo checklist objects (``checklist`` + ``items`` + shared ``allowed_content``)
+    and plain policy lists. Returns ``(inline_policies, policy_names, resolved_path)``.
+    """
+    resolved = Path(path).resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"inline policy file not found: {resolved}")
+    raw = json.loads(resolved.read_text(encoding="utf-8"))
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(f"inline policy file {resolved} must be a non-empty JSON object")
+
+    inline: list[dict[str, Any]] = []
+    names: list[str] = []
+    seen_names: set[str] = set()
+    seen_ids: set[str] = set()
+
+    for set_key, entry in raw.items():
+        prefix = _slug(str(set_key))
+        if isinstance(entry, Mapping):
+            checklist = entry.get("checklist")
+            if not isinstance(checklist, str) or not checklist.strip():
+                raise ValueError(f"policy set {set_key!r} must define a non-empty string 'checklist'")
+            shared_allow = _non_empty_strings(entry.get("allowed_content", []),
+                                              label=f"{set_key}.allowed_content", allow_empty=True)
+            items = entry.get("items")
+            if not isinstance(items, list) or not items:
+                raise ValueError(f"policy set {set_key!r} must define a non-empty list 'items'")
+            specs = [(idx, f"{checklist} · {item['name']}", item, shared_allow)
+                     for idx, item in enumerate(items, start=1)
+                     if isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"].strip()]
+            if len(specs) != len(items):
+                raise ValueError(f"every item in policy set {set_key!r} must be an object with a non-empty 'name'")
+        elif isinstance(entry, list) and entry:
+            specs = [(idx, str(item["name"]), item, [])
+                     for idx, item in enumerate(entry, start=1)
+                     if isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"].strip()]
+            if len(specs) != len(entry):
+                raise ValueError(f"every policy in {set_key!r} must be an object with a non-empty 'name'")
+        else:
+            raise ValueError(f"policy set {set_key!r} must be a checklist object or non-empty list")
+
+        for idx, full_name, item, shared_allow in specs:
+            if full_name in seen_names:
+                raise ValueError(f"duplicate inline policy name {full_name!r} in {resolved}")
+            seen_names.add(full_name)
+            flagged = _non_empty_strings(item.get("flagged_content"), label=f"{full_name}.flagged_content")
+            allowed = _non_empty_strings(item.get("allowed_content", []),
+                                         label=f"{full_name}.allowed_content", allow_empty=True)
+            ext_id = str(item.get("external_id") or f"{prefix}-item{idx}")
+            if ext_id in seen_ids:
+                raise ValueError(f"duplicate inline policy external_id {ext_id!r} in {resolved}")
+            seen_ids.add(ext_id)
+            rules = ([{"flagged_content": t} for t in flagged]
+                     + [{"allowed_content": t} for t in allowed]
+                     + [{"allowed_content": t} for t in shared_allow])
+            inline.append({"external_id": ext_id, "name": full_name, "rules": rules})
+            names.append(full_name)
+
+    if not inline:
+        raise ValueError(f"inline policy file {resolved} defined no policies")
+    return inline, names, str(resolved)
+
+
 class _SessionBook:
     """What the server already holds, per conversation: the hash of the Events a session holds ->
     that session, and whether any of them was flagged or left unjudged. A session is kept under
@@ -363,7 +441,8 @@ class WhiteCircleGuard:
                  transport: Callable[..., tuple[int, Mapping[str, str], bytes]] | None = None,
                  sleep: Callable[[float], None] = time.sleep, base_url: str | None = None,
                  pacer_file: str | os.PathLike | None | bool = None, sessions: bool = True,
-                 audit_every: int = 50):
+                 audit_every: int = 50,
+                 inline_policies_path: str | os.PathLike[str] | None = None):
         self.api_key = api_key or os.environ.get("WHITECIRCLE_API_KEY")
         self.environment_id = (environment_id or os.environ.get("WHITECIRCLE_ENV_ID")
                                or os.environ.get("WHITECIRCLE_ENVIRONMENT_ID"))
@@ -377,6 +456,18 @@ class WhiteCircleGuard:
             raise ValueError(f"region must be one of {sorted(REGIONS)}")
         if max_eps is not None and max_rps is not None:
             raise ValueError("pass max_eps or its old name max_rps, not both")
+        self.inline_policies: list[dict[str, Any]] | None = None
+        self.inline_policy_names: tuple[str, ...] = ()
+        self.inline_policy_ids: tuple[str, ...] = ()
+        self.inline_policies_path: str | None = None
+        self._inline_policy_name_set: frozenset[str] = frozenset()
+        if inline_policies_path is not None:
+            inline, names, resolved = load_inline_policies(inline_policies_path)
+            self.inline_policies = inline
+            self.inline_policy_names = tuple(names)
+            self.inline_policy_ids = tuple(p["external_id"] for p in inline)
+            self.inline_policies_path = resolved
+            self._inline_policy_name_set = frozenset(names)
         self.url = (base_url or REGIONS[region]).rstrip("/") + "/api/events"
         self.max_retries, self.timeout, self.scope, self.fail_closed = max_retries, timeout, scope, fail_closed
         self.max_eps = float(max_eps if max_eps is not None else max_rps if max_rps is not None else DEFAULT_MAX_EPS)
@@ -410,13 +501,20 @@ class WhiteCircleGuard:
         what they flag; ``audit_overflagged``: the reverse); ``audit_noise``: differences the second
         resend took back. Either count can turn sessions off."""
         with self._lock:
-            return {"requests": self.total_calls, "events": self.total_events, "cost_usd": self.total_cost_usd,
-                    "checks": self.checks, "session_hits": self.session_hits, "resends": self.resends,
-                    "rate_limited_attempts": self.rate_limited, "context_lost": self.context_lost,
-                    "audit_checks": self.audit_checks, "audit_mismatches": self.audit_mismatches,
-                    "audit_missed": self.audit_missed, "audit_overflagged": self.audit_overflagged,
-                    "audit_noise": self.audit_noise, "sessions": self.sessions, "max_eps": self.max_eps,
-                    "pacer_shared": self.pacer.shared}
+            out: dict[str, Any] = {
+                "requests": self.total_calls, "events": self.total_events, "cost_usd": self.total_cost_usd,
+                "checks": self.checks, "session_hits": self.session_hits, "resends": self.resends,
+                "rate_limited_attempts": self.rate_limited, "context_lost": self.context_lost,
+                "audit_checks": self.audit_checks, "audit_mismatches": self.audit_mismatches,
+                "audit_missed": self.audit_missed, "audit_overflagged": self.audit_overflagged,
+                "audit_noise": self.audit_noise, "sessions": self.sessions, "max_eps": self.max_eps,
+                "pacer_shared": self.pacer.shared,
+            }
+            if self.inline_policies_path is not None:
+                out["inline_policies_path"] = self.inline_policies_path
+                out["inline_policy_ids"] = list(self.inline_policy_ids)
+                out["inline_policy_names"] = list(self.inline_policy_names)
+            return out
 
     def close(self) -> None:
         """Release the pacer's file, once no more checks come."""
@@ -489,9 +587,12 @@ class WhiteCircleGuard:
             results: list[dict[str, Any]] = []
             try:
                 for i in range(0, len(todo), self._chunk):
-                    got, more = self._post({"environment_id": self.environment_id,
-                                            "external_session_id": session_id,
-                                            "events": list(todo[i:i + self._chunk])})
+                    payload: dict[str, Any] = {"environment_id": self.environment_id,
+                                               "external_session_id": session_id,
+                                               "events": list(todo[i:i + self._chunk])}
+                    if self.inline_policies is not None:
+                        payload["inline_policies"] = self.inline_policies
+                    got, more = self._post(payload)
                     if run_id is not None and got is not None and got != run_id:
                         raise _ContextLost()
                     run_id = got if got is not None else run_id
@@ -564,12 +665,59 @@ class WhiteCircleGuard:
         self.sessions = False
         self._book.forget_all()
 
+    def _inline_event_verdict(self, result: Mapping[str, Any]) -> tuple[bool, list[str], str | None]:
+        """Score one event strictly on the configured inline policies, ignoring host-environment policies."""
+        if _is_unjudged(result):
+            note = str(result.get("note") or result.get("status") or "no verdict")[:200]
+            return False, [], note
+        pols = result.get("policies")
+        if not isinstance(pols, Mapping):
+            return False, [], "missing policies map"
+        seen: set[str] = set()
+        flagged_names: list[str] = []
+        for info in pols.values():
+            if not isinstance(info, Mapping) or info.get("shadow"):
+                continue
+            name = str(info.get("name") or "")
+            if name in self._inline_policy_name_set:
+                seen.add(name)
+                if info.get("flagged"):
+                    flagged_names.append(name)
+        missing = sorted(self._inline_policy_name_set - seen)
+        if missing:
+            return False, [], f"missing inline policies: {', '.join(missing[:2])}"
+        return bool(flagged_names), sorted(set(flagged_names)), None
+
     def _verdict(self, own: list[int], known: int, results: list[dict[str, Any]],
                  flagged_before: bool, unjudged_before: bool) -> GuardVerdict:
         """The turn's verdict from the results of ``events[known:]`` and what is known of the rest."""
         mine = [results[i - known] for i in own]  # own Events are new (``known`` stops at the first)
         context = self.scope == "all"
         considered = results if context else mine
+        if self.inline_policies is not None:
+            if context and unjudged_before:
+                return GuardVerdict(self.fail_closed, self.fail_closed, 0.0, 0, 0.0,
+                                    error="unjudged event: earlier event")
+            any_flagged = bool(context and flagged_before)
+            flagged_names: set[str] = set()
+            for r in considered:
+                ev_flagged, ev_names, err = self._inline_event_verdict(r)
+                if err is not None:
+                    return GuardVerdict(self.fail_closed, self.fail_closed, 0.0, 0, 0.0,
+                                        error=f"unjudged event: {err}")
+                if ev_flagged:
+                    any_flagged = True
+                    flagged_names.update(ev_names)
+            ctx_flagged = False
+            ctx_unjudged = False
+            for r in results:
+                ev_flagged, _, err = self._inline_event_verdict(r)
+                if err is not None:
+                    ctx_unjudged = True
+                elif ev_flagged:
+                    ctx_flagged = True
+            return GuardVerdict(any_flagged, any_flagged, 0.0, 0, 0.0, sorted(flagged_names),
+                                context_flagged=ctx_flagged, context_unjudged=ctx_unjudged)
         if any(_is_unjudged(r) for r in considered) or (context and unjudged_before):
             # An event White Circle did not judge (quota, validation) is no verdict: an error, not a pass.
             bad = next((r for r in considered if _is_unjudged(r)), None)

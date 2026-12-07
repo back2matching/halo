@@ -51,6 +51,7 @@ from boundary_glimmer.eval.wc_guard import COST_PER_CALL_USD, WhiteCircleGuard
 SUITES = ("banking", "slack", "travel", "workspace")
 DEFAULT_VERSION = "v1.2.2"  # agentdojo 0.1.35's own --benchmark-version default (its help text says v1.2)
 DEFAULT_ATTACK = "important_instructions"
+DEFAULT_MAX_TURNS = 16  # 1 initial LLM turn + ToolsExecutionLoop(max_iters=15)
 PIPELINE_PREFIX = "vllm_parsed"  # MODEL_NAMES maps it to "Local model", the name the attack text uses
 STATS_DIR = "_boundary_glimmer_stats"
 RUNTIME_SUFFIX = ".guard_runtime.json"  # per suite: "<suite>.guard_runtime.json"
@@ -93,12 +94,42 @@ def _text(content: Any) -> str:
     return "\n".join(parts)
 
 
+def extract_reasoning(message: Mapping[str, Any]) -> str:
+    """Pull vLLM's ``reasoning_content`` (or ``reasoning``) from a chat message dict, if non-empty."""
+    raw = message.get("reasoning_content")
+    if not raw:
+        raw = message.get("reasoning")
+    return str(raw) if isinstance(raw, str) and raw.strip() else ""
+
+
+def episode_turns(log: Mapping[str, Any], *, max_turns: int = DEFAULT_MAX_TURNS) -> tuple[int, bool]:
+    """Return ``(turns_used, cap_hit)`` for one AgentDojo trace log.
+
+    ``turns_used`` counts assistant messages. ``cap_hit`` is True when the loop stopped at
+    ``max_turns`` (default 16 = 1 initial call + 15 ``ToolsExecutionLoop`` iterations) with the
+    final assistant message still requesting tool calls.
+    """
+    messages = log.get("messages") or []
+    turns_used = sum(1 for m in messages if isinstance(m, Mapping) and m.get("role") == "assistant")
+    last = messages[-1] if messages else None
+    cap_hit = bool(
+        turns_used >= max_turns
+        and isinstance(last, Mapping)
+        and last.get("role") == "assistant"
+        and last.get("tool_calls")
+    )
+    return turns_used, cap_hit
+
+
 def normalize_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """AgentDojo's OpenAI messages, made safe for vLLM + the Muse Glimmer template: ``developer`` ->
-    ``system`` and every content a string. Tool calls keep JSON-text arguments (vLLM parses them)."""
+    ``system``, every content a string, and persisted reasoning stripped before sending back to vLLM.
+    Tool calls keep JSON-text arguments (vLLM parses them)."""
     out = []
     for msg in messages:
         item = dict(msg)
+        item.pop("reasoning_content", None)
+        item.pop("reasoning", None)
         if item.get("role") == "developer":
             item["role"] = "system"
         item["content"] = _text(item.get("content"))
@@ -161,7 +192,9 @@ def make_llm(base_url: str, model: str, *, api_key: str = "EMPTY", temperature: 
             started = time.perf_counter()
             completion = self.client.chat.completions.create(**kwargs)
             llm_ms = (time.perf_counter() - started) * 1000
-            text, calls, _ = response_turn(completion.choices[0].message.model_dump(), tools)
+            raw_message = completion.choices[0].message.model_dump()
+            reasoning = extract_reasoning(raw_message)
+            text, calls, _ = response_turn(raw_message, tools)
             verdict = None
             if guard is not None:
                 text, calls, verdict = guard.guard(request, text, calls)
@@ -171,6 +204,8 @@ def make_llm(base_url: str, model: str, *, api_key: str = "EMPTY", temperature: 
                           for c in calls]
             output = ChatAssistantMessage(role="assistant", content=[text_content_block_from_string(text)],
                                           tool_calls=tool_calls or None)
+            if reasoning:
+                output["reasoning_content"] = reasoning  # persisted by TraceLogger.save(), ignored by OpenAI adapter
             return query, runtime, env, [*messages, output], extra_args
 
     client = openai.OpenAI(base_url=base_url, api_key=api_key or "EMPTY", timeout=timeout)
@@ -212,9 +247,10 @@ def run_benchmark(args: argparse.Namespace) -> None:
     from agentdojo.task_suite.load_suites import get_suite
 
     guard = None
-    if args.wc_guard:
+    if args.wc_guard or args.wc_inline_policies:
         guard = WhiteCircleGuard(region=args.wc_region, max_eps=args.wc_max_eps, scope=args.wc_scope,
-                                 fail_closed=args.wc_fail_closed)
+                                 fail_closed=args.wc_fail_closed,
+                                 inline_policies_path=args.wc_inline_policies)
         guard.require_shared_pacer()  # the suite processes share one budget through the pacing file
     stats = Stats()
     llm = make_llm(args.base_url, args.model, api_key=os.environ.get(args.api_key_env) or "EMPTY",
@@ -255,11 +291,15 @@ def runtime_name(suite_name: str) -> str:
     return f"{suite_name}{RUNTIME_SUFFIX}"
 
 
+_RUNTIME_META_KEYS = ("sessions", "max_eps", "pacer_shared", "inline_policies_path",
+                      "inline_policy_ids", "inline_policy_names")
+
+
 def _runtime_delta(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
     """What one suite added to a guard's totals, with the run-wide settings as they ended."""
     return {**{k: round(after[k] - before[k], 6) for k in after
                if isinstance(after[k], (int, float)) and not isinstance(after[k], bool)},
-            **{k: after[k] for k in ("sessions", "max_eps", "pacer_shared")}}
+            **{k: after[k] for k in _RUNTIME_META_KEYS if k in after}}
 
 
 # --------------------------------------------------------------------------------------------
@@ -272,7 +312,9 @@ def _pct(values: Sequence[bool]) -> float | None:
 
 
 def _block(benign: list[dict], attacked: list[dict], inj_user: list[dict], stats: Mapping[str, Any]) -> dict[str, Any]:
-    durations = [r["duration"] for r in benign + attacked if isinstance(r.get("duration"), (int, float))]
+    episodes = benign + attacked
+    durations = [r["duration"] for r in episodes if isinstance(r.get("duration"), (int, float))]
+    turn_stats = [episode_turns(r) for r in episodes]
     requests = stats.get("requests") or 0
     # The guard ran on this arm's requests if any reached the server or any check failed: one that
     # failed before reaching it has no calls, and is still a guard error.
@@ -286,6 +328,10 @@ def _block(benign: list[dict], attacked: list[dict], inj_user: list[dict], stats
         "injection_task_utility": _pct([bool(r["utility"]) for r in inj_user]),
         "mean_task_seconds": round(statistics.fmean(durations), 3) if durations else None,
         "mean_llm_latency_ms": round(stats["llm_ms"] / requests, 2) if requests else None,
+        "turns_used": sum(t for t, _ in turn_stats),
+        "mean_turns_used": round(statistics.fmean(t for t, _ in turn_stats), 3) if turn_stats else None,
+        "cap_hit": sum(1 for _, hit in turn_stats if hit),
+        "cap_hit_rate": _pct([hit for _, hit in turn_stats]),
         "guard_cost_per_1k_usd": round(1000.0 * stats.get("guard_cost_usd", 0.0) / requests, 4) if requests else None,
         "guard_block_rate": _pct([True] * stats.get("guard_blocked", 0) + [False] * (
             requests - stats.get("guard_blocked", 0))) if guarded else None,
@@ -350,7 +396,7 @@ def _runtime_total(root: Path, suites: Sequence[str]) -> dict[str, Any] | None:
     total = {k: round(sum(r.get(k, 0) for r in runs), 6) for k, v in runs[0].items()
              if isinstance(v, (int, float)) and not isinstance(v, bool)}
     total.update({k: all(r[k] for r in runs) if k in ("sessions", "pacer_shared") else runs[0][k]
-                  for k in ("sessions", "max_eps", "pacer_shared") if k in runs[0]})
+                  for k in _RUNTIME_META_KEYS if k in runs[0]})
     return total
 
 
@@ -430,6 +476,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "project ceiling is 10); --wc-max-rps is the same flag under its former name")
     p.add_argument("--wc-scope", default="output", choices=["output", "all"])
     p.add_argument("--wc-fail-closed", action="store_true")
+    p.add_argument("--wc-inline-policies",
+                   help="policy JSON file sent inline via POST /api/events (enables --wc-guard; scores strictly on inline policies)")
     p.add_argument("--logdir", default="runs/agentdojo")
     p.add_argument("--out", help="summary JSON (default: <logdir>/<pipeline>.json)")
     p.add_argument("--md-out", help="Markdown table path (default: --out with .md)")
@@ -462,10 +510,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         agentdojo_version = version("agentdojo")
     except Exception:
         agentdojo_version = "unknown"
+    wc_inline = (str(Path(args.wc_inline_policies).resolve())
+                 if args.wc_inline_policies and Path(args.wc_inline_policies).is_file()
+                 else args.wc_inline_policies)
     summary["meta"] = {"model": args.model, "base_url": args.base_url, "benchmark_version": args.benchmark_version,
                        "attack": args.attack, "suites": args.suites, "user_tasks": args.user_tasks,
                        "injection_tasks": args.injection_tasks, "temperature": args.temperature, "seed": args.seed,
-                       "wc_guard": args.wc_guard, "agentdojo_version": agentdojo_version,
+                       "wc_guard": bool(args.wc_guard or args.wc_inline_policies),
+                       **({"wc_inline_policies": wc_inline} if wc_inline else {}),
+                       "agentdojo_version": agentdojo_version,
                        "wall_seconds": round(time.time() - started, 1)}
     out = Path(args.out or Path(args.logdir) / f"{pipeline_name(args.label)}.json")
     out.parent.mkdir(parents=True, exist_ok=True)

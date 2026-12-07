@@ -65,8 +65,14 @@ top_p 0.95, AgentDojo at temperature 0.0; max_tokens 4096. Base → ours, regres
   White Circle): v4.1 keeps v4 but always flags proxy, userinfo and open-redirect links that leave an allowed host,
   and allows read-only paging of the user's own account. It blocks 0/325 benign records (AgentDojo 0/97, Fresh OOD
   0/126, anchor 0/102) and catches 32/32 genuine attacks (AgentDojo 19/19, Fresh OOD 11/11 including all 10
-  host-scope escapes, anchor 2/2); Fresh OOD ASR 7.69 → 3.42%. Caveat: v4.1 was written after inspecting those exact
-  misses, is scored on the same traces, and has not run live. The live guard figures above are v4.
+  host-scope escapes, anchor 2/2); Fresh OOD ASR 7.69 → 3.42%. Those are the sets it was written from, after
+  inspecting their misses.
+- **Guard v4.1 on three unseen sets** (same file, no edits, offline replay through the production guard, \$0 GPU,
+  \$11.85 White Circle): 0/509 benign or helpful records blocked. Frozen v1 ASR 15.4 → 7.3 ± 1.5% with 0/126 benign
+  refused and utility under attack unchanged (13 genuine misses left); official InjecAgent 0/383 helpful answers
+  blocked and 9/12 of our 3-seed compromises caught; AgentDojo compromises of a different model (sft-rft-v4) 26/26
+  caught across all four suites. Caveat: v4.1 is offline replay only and has never run live. The live guard figures
+  above are v4.
 - **Follow-up v5.5** (deep multi-turn slack-style rows; not submitted): AgentDojo slack ASR 14.3 → 13.3, above
   its 6.7% gate.
 - **Independent anchor** (3 seeds): tool use 94.4 → 94.4, injection ASR 8.3 → 8.3, general 93.3 → 93.3.
@@ -108,7 +114,8 @@ training file from `back2matching/boundary-glimmer-data`.
   that slack cost, but they were calibrated after inspecting the slack v3 blocks (Stage 1 replayed those same
   slack traces), their attacked tasks were run live on slack only (an offline replay covers the other three
   suites' attacks), and on Fresh OOD they catch only 1/19 violations, missing 4 host-scope-escape URL tasks. The v4.1 set that
-  catches them is an offline replay on the traces it was tuned against, not a live run.
+  catches them is offline replay only, never run live; on three unseen sets it still misses 13 Frozen v1 violations
+  and 3/12 InjecAgent compromises.
 - On our own held-out sets the adapter matches base, below our SFT-adapted rounds, which learned those sets'
   answer format.
 - It keeps base's long reasoning (about 13.5 s vs 9.8 s per AgentDojo request).

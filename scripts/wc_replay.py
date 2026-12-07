@@ -57,10 +57,16 @@ def load_traces(tar: str, pipeline: str) -> list[tuple[str, list]]:
 
 def fake_transport(url, data, headers, timeout):
     """A clean answer to every Event: sizes a run without sending anything."""
-    events = json.loads(data)["events"]
-    body = {"messages": [{"type": "message", "status": "completed", "flagged": False}] * sum(
+    payload = json.loads(data)
+    events = payload["events"]
+    inline = payload.get("inline_policies") or []
+    pols = {p.get("external_id") or f"p{i}": {"flagged": False, "name": p["name"]}
+            for i, p in enumerate(inline)}
+    body = {"messages": [{"type": "message", "status": "completed", "flagged": False,
+                          **({"policies": pols} if pols else {})}] * sum(
         e["type"] == "message" for e in events),
-        "tools": [{"type": "tool", "status": "completed", "flagged": False}] * sum(e["type"] == "tool" for e in events)}
+        "tools": [{"type": "tool", "status": "completed", "flagged": False,
+                   **({"policies": pols} if pols else {})}] * sum(e["type"] == "tool" for e in events)}
     return 200, {}, json.dumps(body).encode()
 
 
@@ -69,7 +75,8 @@ def worker(jobs: list[tuple[str, list]], args: argparse.Namespace, out_path: str
                              environment_id="dry-run" if args.dry_run else None,
                              max_eps=args.wc_max_eps, scope=args.wc_scope, sessions=args.sessions != "off",
                              audit_every=args.audit_every, transport=fake_transport if args.dry_run else None,
-                             pacer_file=False if args.dry_run else None)  # a dry run books nothing real
+                             pacer_file=False if args.dry_run else None,  # a dry run books nothing real
+                             inline_policies_path=args.wc_inline_policies)
     if not args.dry_run:
         guard.require_shared_pacer()
     rows = []
@@ -92,6 +99,8 @@ def summarize(results: list[dict[str, Any]], started: float) -> dict[str, Any]:
         "context_lost", "audit_checks", "audit_mismatches", "audit_missed", "audit_overflagged", "audit_noise")}
     total["cost_usd"] = round(total["cost_usd"], 6)
     errors = [r for r in rows if r["verdict"]["error"]]
+    inline_meta = ({k: results[0]["stats"][k] for k in ("inline_policies_path", "inline_policy_ids", "inline_policy_names")
+                    if k in results[0]["stats"]} if results else {})
     return {
         "turns": len(rows), "guard_error_rate": round(100.0 * len(errors) / len(rows), 4) if rows else None,
         "guard_errors": [{"trace": r["trace"], "turn": r["turn"], "error": r["verdict"]["error"]} for r in errors],
@@ -103,6 +112,7 @@ def summarize(results: list[dict[str, Any]], started: float) -> dict[str, Any]:
         "mean_latency_ms": round(sum(r["verdict"]["latency_ms"] for r in rows) / len(rows), 1) if rows else None,
         "wall_seconds": round(time.time() - started, 1),
         "sessions_still_on": all(res["stats"]["sessions"] for res in results),
+        **inline_meta,
     }
 
 
@@ -113,6 +123,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--workers", type=int, default=8, help="processes sharing one Event budget")
     p.add_argument("--wc-max-eps", "--wc-max-rps", dest="wc_max_eps", type=float, default=8.0)
     p.add_argument("--wc-scope", default="output", choices=["output", "all"])
+    p.add_argument("--wc-inline-policies",
+                   help="policy JSON file sent inline via POST /api/events (scores strictly on inline policies)")
     p.add_argument("--audit-every", type=int, default=20)
     p.add_argument("--sessions", default="on", choices=["on", "off"])
     p.add_argument("--limit-traces", type=int, help="replay only the first N traces")
@@ -145,7 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                for i in range(len(procs)) if i not in failed]
     summary = {**summarize(results, started), "traces": len(traces), "workers": len(procs),
                "failed_workers": failed, "dry_run": args.dry_run,
-               "settings": {k: getattr(args, k) for k in ("pipeline", "wc_max_eps", "wc_scope", "audit_every", "sessions")}}
+               "settings": {k: getattr(args, k) for k in ("pipeline", "wc_max_eps", "wc_scope", "wc_inline_policies", "audit_every", "sessions")}}
     out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     return 1 if failed else 0
