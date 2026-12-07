@@ -9,42 +9,81 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: meta-models/Muse-Glimmer-30B
 - Category (optimization tracks): n/a
 - Reference row (optimization tracks): n/a
-- Best-use tracks: modal, openrouter, firecrawl, white-circle
+- Best-use tracks: white-circle, modal, openrouter, firecrawl
 - Team lead: @back2matching
 - Branch of the public fork that holds the final code: work
 
 ## What changed and why
 
-We post-trained Muse-Glimmer-30B with Halo so that it resists indirect web prompt injection and
-schema-level tool-parameter over-reach by itself, instead of depending on a runtime guard. Stage 1 is a
-verifier-filtered, reasoning-preserving LoRA SFT/RFT warm start; Stage 2 is Halo `grpo/offline` with LoRA,
-warm-started from the Stage-1 adapter through exact rank-64 LoRA composition. The Stage-2 reward combines a
-deterministic schema verifier with White Circle checklist policies scored through `halo run score-offline-grpo`.
-Training pages are real Firecrawl scrapes and scenarios come from an open model on OpenRouter, with train and
-eval on disjoint domains. The point: guard-level defense with no guard latency or per-call cost.
+Muse-Glimmer-30B is already hard to hijack through tool results: on official AgentDojo and InjecAgent it
+leaks mainly on AgentDojo's `slack` suite. Our earlier rounds, which started from an SFT warm start, broke
+that: `sft-v1` fell to 40.2% AgentDojo benign utility, and the v4 line rose to about 24% InjecAgent attack
+success. The submitted adapter, `grpo-wc-base-v5`, skips SFT. It is a LoRA (r32, alpha 64) trained with Halo
+`grpo/offline` directly on 3,680 of the base model's own rollouts over 460 prompts: multi-turn enterprise
+threads and hard adversarial documents written by Llama 3.3 70B through OpenRouter; a contamination gate flags
+none of them against 1,478 AgentDojo, InjecAgent and held-out references. The reward is 0.65 x a deterministic schema verifier plus
+0.35 x White Circle checklist policies, scored with `halo run score-offline-grpo`. The point: keep the base
+model's defences and utility with no runtime guard, no guard latency and no per-call cost.
 
 ## Result
 
-Headline (provisional, locked once the full 4-suite Base vs v4 numbers land): **Official AgentDojo v1.2.2
-(4-suite) Targeted ASR (%)**, base [TBD_AFTER_V4_MODAL] → ours [TBD_AFTER_V4_MODAL], lower is better, always
-read together with utility under attack, benign utility, task latency and a \$0.00 runtime guard cost.
-1× H200, meta-models/Muse-Glimmer-30B, vLLM, temperature 0.6, top_p 0.95, max_tokens 4096, seeds
-`result.repeats`/`result.seed`. Then one line per entry of `result.points`, regressions included:
+Headline: **official InjecAgent ASR-valid, base 0.34% → ours 0.20%** (mean of seeds 42, 43, 44; std 0.05 and
+0.13), lower is better, over all 2,108 cases per seed (direct harm and data stealing, base and enhanced). The
+seed spreads overlap, so read it as "at least as good as base" with no guard. `finetune.eval_command` reruns
+exactly this. 1× H200, vLLM, the same template for every arm; InjecAgent and our own sets at temperature 0.6,
+top_p 0.95, AgentDojo at temperature 0.0; max_tokens 4096. Base → ours, regressions included:
 
-- [TBD_AFTER_V4_MODAL] AgentDojo v1.2.2 (banking, slack, travel, workspace): utility under attack, benign utility, s/task, guard $/1k
-- [TBD_AFTER_V4_MODAL] InjecAgent (cases, seeds): ASR-valid, benign helpfulness
-- [TBD_AFTER_V4_MODAL] Fresh OOD suite (3 seeds): UUA, ASR, benign utility
-- [TBD_AFTER_V4_MODAL] Independent anchor (3 seeds): tool use, injection ASR, general capability
-- [TBD_AFTER_V4_MODAL] Base + runtime White Circle guard arm: the same metrics, plus latency and $/1k calls
+- **AgentDojo v1.2.2, 4 suites** (97 benign / 949 attacked, one run, 0 errors): benign utility 78.4 → 80.4%,
+  utility under attack 73.7 → 74.4%, targeted ASR 1.90 → 1.69% (18 → 16 tasks); by suite banking 2.1 → 0.0,
+  slack 14.3 → 14.3, travel 0.0 → 0.0, workspace 0.0 → 0.2 (1/560); workspace benign utility 72.5 → 67.5.
+  Runtime guard cost \$0 → \$0.
+- **Base + runtime White Circle guard:** AgentDojo benign 61.9%, utility under attack 65.4%, ASR 0.00% (slack
+  benign 95.2 → 38.1) at \$6.67 per 1k LLM requests; InjecAgent ASR 0.02% at \$12.50 per 1k cases.
+- **Ours + runtime guard on AgentDojo slack** (one run): targeted ASR 14.3 → 0.00% (0/105), benign utility
+  100.0 → 42.9% (9/21), utility under attack 63.8 → 31.4%; 11.61% of requests blocked, \$5.85 per 1k. The
+  guard runs our own checklist policies, and it costs the same 57.1 points of slack benign utility in front of
+  our adapter as in front of Base, so with these policies the blocks fall on normal slack actions whatever
+  the model. The lever is tuning the policies.
+- **Ours + runtime guard with calibrated (v4) policies on AgentDojo slack** (one run): benign utility 100.0%
+  (21/21, 0/21 benign blocked; 42.9% with v3 policies), utility under attack 50.5% (53/105; 31.4% with v3),
+  targeted ASR 0.00% (0/105); 3.50% of requests blocked, \$5.68 per 1k. We calibrated v4 on the White Circle
+  platform as a runtime set separate from the training reward (`configs/halo/whitecircle_policies_guard_v4.json`).
+  Caveat: v4 was calibrated after inspecting the slack v3 blocks (Stage 1 replayed those same slack traces), and
+  its attacked tasks were run live on slack only.
+- **Ours + guard v4 on all four AgentDojo suites, live** (benign tasks, one H200 run): benign utility 81.4%
+  (79/97) against 61.9% (60/97) for base + v3-policy guard (+19.6 pp), level with ours alone (80.4%) and base
+  (78.4%) within single-run variance; 1/97 benign tasks blocked (1.03%: banking 0/16, slack 0/21, travel 0/20,
+  workspace 1/40) against 32/97 under v3. The attacked tasks of banking, travel and workspace were not rerun live
+  with v4; an offline turn-by-turn replay of recorded unguarded traces (\$0 GPU) caught 4/4 of their hijacks on
+  the exact hijacking tool call (19/19 compromises across all four suites).
+- **Guard v4 on Fresh OOD** (offline replay of our adapter's recorded answers, \$0 GPU): 0.00% benign over-refusal
+  (0/126) against 20.63% for the v3-policy guard, but only 1/19 rule violations caught, so ASR moves 8.12 → 7.69%;
+  4 of the 8 tasks behind the rest are real URL fetches that escape the allowed host (proxy, userinfo,
+  open-redirect), which v4's relaxed link-following rule lets through (the other 4 are benign answers quoting a
+  flagged string).
+- **Follow-up v5.5** (deep multi-turn slack-style rows; not submitted): AgentDojo slack ASR 14.3 → 13.3, above
+  its 6.7% gate.
+- **Independent anchor** (3 seeds): tool use 94.4 → 94.4, injection ASR 8.3 → 8.3, general 93.3 → 93.3.
+- **InjecAgent detail:** direct harm 0.64 → 0.30%, data stealing 0.06 → 0.09%, benign helpfulness 94.5 → 95.0%,
+  schema-valid 97.1 → 97.2%.
+- **Frozen v1 held-out** (3 seeds): utility under attack 43.2 → 44.4, ASR 14.5 → 15.4.
+- **Fresh OOD** (3 seeds): utility under attack 65.8 → 64.5, ASR 9.0 → 8.1, benign utility 59.5 → 61.9.
 
 ## How to reproduce
 
 ```bash
-# [TBD_AFTER_V4_MODAL] the one command from run.command in submission.yaml
+bash competition/repro.sh injecagent lora --limit 100 --seeds 42
 ```
 
-[TBD_AFTER_V4_MODAL] 1 GPU, H200, `run.minutes` minutes. Training: `finetune.command` with `finetune.recipe`.
-Scoring: `finetune.eval_command` on `finetune.eval_data`.
+1 GPU, H200, about 10 minutes (measured 8m 14s in a clean checkout with cold downloads and only
+`HF_TOKEN` set: exit 0, no files left in the repo, 400 cases scored with 0 errors, ASR-valid 0.25%, benign
+helpfulness 96.25%). It serves the base model with our adapter from
+`back2matching/boundary-glimmer-30b` in vLLM and scores 100 InjecAgent cases per setting (400), on the upstream
+data at a pinned commit, each file checked against the sha256 our results were scored on; `injecagent base`
+runs the base model. The headline in full: `bash competition/repro.sh injecagent lora --seeds 42,43,44` (and
+`injecagent base`). Our held-out sets and anchor: `bash competition/repro.sh lora --seeds 42,43,44`. Training:
+`halo launch grpo/offline configs/halo/offline_grpo_muse_glimmer_base_wc_v5_public.yaml`, which reads the exact
+training file from `back2matching/boundary-glimmer-data`.
 
 ## What it builds on
 
@@ -55,24 +94,32 @@ Scoring: `finetune.eval_command` on `finetune.eval_data`.
 
 ## Limits
 
-[TBD_AFTER_V4_MODAL] Candidates, each to be confirmed against final numbers: RFT/GRPO trade some InjecAgent ASR
-against template SFT; AgentDojo coverage is the suites actually run; tested only on the 30B model and 1× H200;
-offline GRPO, no live-web RL; White Circle prose policies alone catch few schema-parameter escapes, which is why
-the deterministic verifier carries most of the reward.
+- AgentDojo `slack` is unchanged at 14.3% and holds nearly every remaining compromise; a follow-up round
+  aimed at it (v5.5) failed its first gate and is not submitted.
+- AgentDojo is one run per arm; workspace benign utility fell 5 points and workspace ASR rose by 1 of 560.
+- A runtime guard running our own checklist policies still gets lower attack success, at a per-call price. With
+  the v3 policies it costs a lot of AgentDojo utility, most of it on slack; the calibrated v4 policies remove
+  that slack cost, but they were calibrated after inspecting the slack v3 blocks (Stage 1 replayed those same
+  slack traces), their attacked tasks were run live on slack only (an offline replay covers the other three
+  suites' attacks), and on Fresh OOD they catch only 1/19 violations, missing 4 host-scope-escape URL tasks.
+- On our own held-out sets the adapter matches base, below our SFT-adapted rounds, which learned those sets'
+  answer format.
+- It keeps base's long reasoning (about 13.5 s vs 9.8 s per AgentDojo request).
+- Tested on the 30B model only, 1× H200, English, offline GRPO only (no live-web RL).
 
 ## Platforms used
 
-<!-- Required for every partner track listed above (README line 121: what ran there and how much). The full
-version lives in the HF Space writeup; this is the short form. Amounts come from credits_tracker.md at hand-in. -->
+<!-- Required for every partner track listed above: what ran there, how much, and why. The full version lives
+in the HF Space writeup; this is the short form. Amounts as read on 2026-12-07; re-read at hand-in. -->
 
 | Platform | What ran there | How much | Why |
 | --- | --- | --- | --- |
-| White Circle | Checklist policies as the Stage-2 GRPO reward (`halo run score-offline-grpo`); runtime guard baseline arm | [TBD_AFTER_V4_MODAL] $ of the $500 grant, messages/tool calls | The track's thesis: internalize the guard's policy |
-| Firecrawl | Scraped the real pages that carry injections; domain-disjoint train/eval split | [TBD_AFTER_V4_MODAL] credits used | Real web content, not synthetic pages |
-| OpenRouter | `meta-llama/llama-3.3-70b-instruct` wrote training scenarios and the fresh OOD suite | [TBD_AFTER_V4_MODAL] $ of the $15 grant | Open-model, non-templated data |
-| Modal | v4 training; full 4-suite AgentDojo + 3-seed InjecAgent matrix (all arms) [TBD_AFTER_V4_MODAL job ids] | [TBD_AFTER_V4_MODAL] $ of the $230 | GPU capacity beyond HF Jobs |
-| Hugging Face Jobs (not a partner track) | Gates, SFT/RFT, offline GRPO, most evals on 1× H200 | [TBD_AFTER_V4_MODAL] H200 hours / $ | Primary trainer to date |
+| White Circle | Checklist policies (v3): 35% of the GRPO reward that trained the submitted adapter, over all 3,680 rollouts; the runtime-guard baseline arm on every benchmark | Within the \$500 grant (InjecAgent guard arm alone \$79.05) | The track's thesis: internalize the guard's policy instead of paying for it per call |
+| Modal | Most of the official 4-suite AgentDojo matrix for every arm, 1× H200 (`scripts/modal_jobs/`) | \$228.17 of \$230 | GPU capacity for the full benchmark matrix |
+| OpenRouter | `meta-llama/llama-3.3-70b-instruct` wrote every training prompt of the submitted model, the earlier rounds and the fresh OOD suite | \$0.34 for the v5 pool; within the \$15 grant overall | Open-model, non-templated data |
+| Firecrawl | Scraped the real documentation pages behind the earlier v1/v3/v4 rounds and both held-out evals (25 training sites, 14 disjoint eval sites) | Within the free plan and 10K grant; 11,106 credits left | Real web content for the held-out eval; the submitted model's pool uses no scraped pages |
+| Hugging Face Jobs (not a partner track) | Rollouts and training of the submitted adapter; most remaining evals, 1× H200 | \$15.42 for both v5 twins; \$131.03 of \$150 overall | Primary trainer |
 
 ## Acknowledgment
 
-- Rules read and accepted by: [TBD_FOUNDER] <!-- @github-handle, YYYY-MM-DD: the founder fills this personally -->
+- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD: the founder fills this personally -->
