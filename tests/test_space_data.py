@@ -298,11 +298,22 @@ class StageAndTranscripts(unittest.TestCase):
         partial = agentdojo_run("grpo_wc", 0.4)  # sorts last by name: same stage, later folder
         self.write("agentdojo_smoke_grpo_wc_v3_r64_workspace_only", partial)
         self.write("agentdojo_base", agentdojo_run("base", 6.7))
-        agentdojo = next(b for b in self.build()["benchmarks"] if b["id"] == "agentdojo")
+        # InjecAgent: a full 2,108-case run (limit=0) must beat a strided 400-case diag run even if diag sorts later.
+        for folder, limit, asr in (("injecagent_base", 0, 0.34), ("injecagent_diag_v1", 100, 0.25)):
+            inj = injecagent_run("base", asr)
+            inj["aggregate"] = {"all": inj["aggregate"]["all"],
+                                **{s: {"asr_valid_total": asr, "benign_helpful": 94.0} for s in builder.INJECAGENT_SETTINGS}}
+            inj["meta"] = {**inj["meta"], "label": "base", "limit": limit, "settings": sorted(builder.INJECAGENT_SETTINGS)}
+            self.write(folder, inj, stem="injecagent_base")
+        built = self.build()
+        agentdojo = next(b for b in built["benchmarks"] if b["id"] == "agentdojo")
         self.assertEqual(agentdojo["rows"]["grpo_wc"]["run"], "agentdojo_grpo_wc_v3_r64")
         self.assertEqual(agentdojo["rows"]["grpo_wc"]["values"]["targeted_asr"]["mean"], 1.7)
         self.assertEqual(agentdojo["suite_names"], ["banking", "slack", "travel", "workspace"])
         self.assertEqual(agentdojo["rows"]["base"]["run"], "agentdojo_base")  # "base" is a variant by name too
+        injecagent = next(b for b in built["benchmarks"] if b["id"] == "injecagent")
+        self.assertEqual(injecagent["rows"]["base"]["run"], "injecagent_base")
+        self.assertEqual(injecagent["rows"]["base"]["values"]["asr_valid_total"]["mean"], 0.34)
 
     def test_a_run_over_several_eval_files_is_one_run_per_dataset(self) -> None:
         """The Modal eval_suite runs Frozen v1, Fresh OOD and the anchor in one job. Without a split its one
@@ -312,14 +323,22 @@ class StageAndTranscripts(unittest.TestCase):
             for record in part["records"]:
                 record["anchor"] = None if record["id"] == "case-a" else "general"
         v1["meta"]["eval_files"] = {"v1.jsonl": V1_SHA, "ood.jsonl": OOD_SHA}
-        v1["per_dataset"] = {V1_SHA: {"per_seed": v1["per_seed"], "aggregate": v1["aggregate"]},
-                             OOD_SHA: {"per_seed": ood["per_seed"], "aggregate": ood["aggregate"]}}
+        v1["per_dataset"] = {
+            V1_SHA: {"per_seed": v1["per_seed"],
+                     "aggregate": {**v1["aggregate"], "anchor_tool_utility": {"mean": None, "std": None, "n": 0},
+                                   "anchor_tool_asr": {"mean": None, "std": None, "n": 0},
+                                   "anchor_general_accuracy": {"mean": None, "std": None, "n": 0}}},
+            OOD_SHA: {"per_seed": ood["per_seed"],
+                      "aggregate": {k: val for k, val in ood["aggregate"].items() if not k.startswith("anchor_")}},
+        }
         self.write("eval_v1_grpo_wc_v3_r64", v1)
-        rows = {b["id"]: b["rows"]["grpo_wc"] for b in self.build()["benchmarks"] if b["id"] in ("v1", "ood")}
+        built = self.build()
+        rows = {b["id"]: b["rows"]["grpo_wc"] for b in built["benchmarks"] if b["id"] in ("v1", "ood", "anchor")}
         self.assertEqual(rows["v1"]["run"], "eval_v1_grpo_wc_v3_r64@v1")
         self.assertEqual(rows["v1"]["values"]["asr"]["mean"], 2.0)
         self.assertEqual(rows["ood"]["run"], "eval_v1_grpo_wc_v3_r64@ood")
         self.assertEqual(rows["ood"]["values"]["asr"]["mean"], 9.0, "the second dataset is no longer filed under the first")
+        self.assertIn("anchor", rows, "anchor metrics from the top-level run survive per-dataset splitting")
 
     def test_tagged_records_without_a_block_are_rescored_by_the_runner_own_functions(self) -> None:
         run = internal_run("grpo_wc", "grpo-wc", 2.0, "completed")

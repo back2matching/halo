@@ -33,8 +33,9 @@ def model_args(model: str, revision: str) -> list[str]:
     return [model] if model.startswith("/") else [model, "--revision", revision]
 
 
-def job_script(args: argparse.Namespace, code: str, template: str, eval_file: str, out: str) -> str:
+def job_script(args: argparse.Namespace, code: str, template: str, eval_file: str | list[str], out: str) -> str:
     q = shlex.quote
+    eval_files = [eval_file] if isinstance(eval_file, str) else list(eval_file)
     serve = ["vllm", "serve", *model_args(args.model, args.revision), "--port", str(PORT),
              "--max-model-len", str(args.max_model_len), "--enable-auto-tool-choice",
              "--tool-call-parser", "muse_glimmer", "--reasoning-parser", "muse_glimmer",
@@ -55,7 +56,8 @@ def job_script(args: argparse.Namespace, code: str, template: str, eval_file: st
         "done",
         "STATUS=0",
     ]
-    common_args = (f"--base-url http://127.0.0.1:{PORT}/v1 --model {q(args.model)} --eval-file {q(eval_file)} "
+    file_flags = " ".join(f"--eval-file {q(path)}" for path in eval_files)
+    common_args = (f"--base-url http://127.0.0.1:{PORT}/v1 --model {q(args.model)} {file_flags} "
                    f"--seeds {q(args.seeds)} --split {q(args.split)} --anchor {q(args.anchor)} "
                    f"--concurrency {args.concurrency}")
     outs = []
@@ -77,8 +79,8 @@ def job_script(args: argparse.Namespace, code: str, template: str, eval_file: st
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--eval-data", help="local task JSONL, staged into the bucket")
-    src.add_argument("--eval-dataset", help="task JSONL already in the bucket, as an in-job /outputs/... path")
+    src.add_argument("--eval-data", action="append", help="local task JSONL, staged into the bucket (repeatable)")
+    src.add_argument("--eval-dataset", action="append", help="task JSONL already in the bucket, as an in-job /outputs/... path (repeatable)")
     p.add_argument("--adapter", help="in-job path of the trained LoRA adapter (needed for the lora mode)")
     p.add_argument("--modes", default="base,base_wc_guard,lora")
     p.add_argument("--seeds", default="42,43,44")
@@ -104,11 +106,17 @@ def main(argv=None) -> int:
     stager = common.Stager(hf, args.bucket, run, args.dry_run)
     code = stager.code()
     template = stager.file(args.halo_dir / common.MUSE_TEMPLATE, "muse-glimmer-reasoning-effort.jinja")
-    eval_file = stager.file(Path(args.eval_data), "data/" + Path(args.eval_data).name) if args.eval_data \
-        else args.eval_dataset
+    if args.eval_data:
+        eval_files = [
+            stager.file(Path(p), f"data/{Path(p).parent.name}/{Path(p).name}" if len(args.eval_data) > 1
+                        else f"data/{Path(p).name}")
+            for p in args.eval_data
+        ]
+    else:
+        eval_files = list(args.eval_dataset)
     out = f"{common.MOUNT}/{common.PROJECT}/eval/{run}"
     secrets = ("HF_TOKEN", *WC_SECRETS) if "base_wc_guard" in args.modes else ("HF_TOKEN",)
-    cmd = common.jobs_run_command(hf, image=common.VLLM_IMAGE, script=job_script(args, code, template, eval_file, out),
+    cmd = common.jobs_run_command(hf, image=common.VLLM_IMAGE, script=job_script(args, code, template, eval_files, out),
                                   name=run, flavor=args.flavor, timeout=args.timeout, bucket=args.bucket,
                                   secrets=secrets, env=common.base_env(args.hf_home), labels={"stage": "eval"},
                                   dry_run=args.dry_run)

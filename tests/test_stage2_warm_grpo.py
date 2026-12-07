@@ -54,6 +54,8 @@ class ServeLocalModelTests(unittest.TestCase):
         self.assertNotIn("--revision", script)
         args.model = common.MUSE_MODEL
         self.assertIn(f"--revision abc", launch_eval.job_script(args, "/c", "/t.jinja", "/e.jsonl", "/o"))
+        multi = launch_eval.job_script(args, "/c", "/t.jinja", ["/a.jsonl", "/b.jsonl"], "/o")
+        self.assertIn("--eval-file /a.jsonl --eval-file /b.jsonl", multi)
 
 
 class WarmGrpoLauncherTests(unittest.TestCase):

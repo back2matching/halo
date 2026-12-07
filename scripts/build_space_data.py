@@ -250,13 +250,15 @@ class Run:
     def full(self) -> bool:
         """The run covers every suite of its benchmark, so it is the arm's figure; a smoke, a pilot or a
         one-suite rerun is not, whatever its folder is called (2026-12-06: a workspace-only rerun won the
-        headline over the four-suite run it belonged to)."""
+        headline over the four-suite run it belonged to; 2026-12-07: a 400-case diag_v1 sorted after base)."""
+        meta = self.data.get("meta") or {}
         if self.kind == "agentdojo":
-            return AGENTDOJO_SUITES <= set((self.data.get("per_suite") or {}).keys())
+            return (AGENTDOJO_SUITES <= set((self.data.get("per_suite") or {}).keys())
+                    and not meta.get("user_tasks") and not meta.get("injection_tasks"))
         if self.kind == "injecagent":
             settings = (self.data.get("aggregate") or {}).keys()
-            return INJECAGENT_SETTINGS <= {s for s in settings if s != "all"}
-        return bool(((self.data.get("per_seed") or self.data.get("meta") or {})))
+            return INJECAGENT_SETTINGS <= {s for s in settings if s != "all"} and not meta.get("limit")
+        return bool((self.data.get("per_seed") or meta))
 
 
 def split_by_dataset(data: dict) -> list[tuple[str, dict]]:
@@ -294,6 +296,12 @@ def split_by_dataset(data: dict) -> list[tuple[str, dict]]:
             per_seed = {str(s): seed_metrics([r for r in records if str(r.get("seed")) == str(s)])
                         for s in sorted({r.get("seed") for r in records if r.get("seed") is not None})}
             aggregate = score_aggregate(per_seed)
+        top_agg = data.get("aggregate") or {}
+        anchor_from_top = {
+            k: v for k, v in top_agg.items()
+            if k.startswith("anchor_") and (v.get("mean") is not None if isinstance(v, dict) else v is not None)
+        }
+        aggregate = {**aggregate, **anchor_from_top}
         parts.append((sha, {**data, "per_seed": per_seed, "aggregate": aggregate, "records": records}))
     return parts or [(None, data)]
 
