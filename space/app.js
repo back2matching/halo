@@ -93,7 +93,7 @@
       'targeted ASR ' + kv2(k.adBase) + ' → <b>' + kv2(k.adFinal) + '</b> at ' + kv2(k.adU) + ' benign utility (one run; the gap is two attacked tasks). ' +
       'Read that as "at least as good as the base model", not as a large gain. Each earlier SFT-based checkpoint lost something the base model had; this one does not. ' +
       'On our own held-out splits it matches the base model (Fresh OOD ASR ' + pct('ood', 'base', 'asr') + ' → ' + pct('ood', FINAL, 'asr') +
-      ') and stays behind the SFT arms, which learned those splits\' format. Every number below is read from the eval artifacts, except two Slack follow-up runs marked as quoted.</p>';
+      ') and stays behind the SFT arms, which learned those splits\' format. Every number below is read from the eval artifacts, except three Slack follow-up runs marked as quoted.</p>';
     var chips = chip('model', m.id) + chip('temperature', m.temperature + ' (AgentDojo 0.0)') + chip('top_p', m.top_p + ' (AgentDojo 1.0)') +
       chip('max_tokens', num(m.max_tokens, 0)) + chip('tool calls', m.tool_call_parser) +
       chip('submitted', SUBMITTED) + chip('runs', DATA.runs.length) + chip('benchmarks', DATA.benchmarks.length);
@@ -377,13 +377,23 @@
       pct(ij, 'base', 'benign_helpful') + '; AgentDojo targeted ASR ' + pct(ad, FINAL, 'targeted_asr') + ' vs ' + pct(ad, 'base', 'targeted_asr') + ' at ' +
       pct(ad, FINAL, 'benign_utility') + ' benign utility (base ' + pct(ad, 'base', 'benign_utility') + ', sft-v1 ' + pct(ad, 'sft_v1', 'benign_utility') +
       '), with $' + esc(num(val(ad, FINAL, 'guard_cost_per_1k_usd'), 2)) + ' of guard cost per 1k requests.');
-    html += card('Slack follow-ups: more data, or the guard on top',
-      'Two Slack-only runs (21 benign / 105 attacked tasks, one run each). v5.5, trained from the base model on Slack-style channel and DM threads, kept 100.0% ' +
-      'benign utility (utility under attack 63.8% → 64.8%) and moved Slack ASR only from 14.3% to 13.3% (15 → 14 of 105), missing its pre-set gate of 7 of 105, so v5 stays the submission. ' +
-      'Putting the runtime guard, with our own checklist policies, in front of v5 takes Slack ASR to 0.00% but benign utility from 100.0% to 42.9% and utility under attack from 63.8% to 31.4% (11.61% of requests ' +
-      'blocked, $5.85 per 1k): the same −57.1-point drop it causes on the base model (95.2% → 38.1%). Our model finishes all 21 benign Slack tasks on its own, so with ' +
-      'these policies the blocks fall on normal Slack actions and content whatever model sits behind the guard; the lever is tuning the policies, not retraining the model. ' +
-      'These two runs are not in the data file yet; their numbers are quoted from the project\'s experiment log.');
+    var slackRows = [
+      ['v5 (submitted adapter, from the table above)', '100.0% (21/21)', '63.8%', '14.3% (15/105)', '—', '$0'],
+      ['v5.5 (more Slack-style data)', '100.0% (21/21)', '64.8%', '13.3% (14/105)', '—', '$0'],
+      ['v5 + guard, v3 policies', '42.9% (9/21)', '31.4%', '0.00% (0/105)', '11.61%', '$5.85'],
+      ['v5 + guard, v4 calibrated policies', '100.0% (21/21)', '50.5% (53/105)', '0.00% (0/105)', '3.50%', '$5.68']
+    ].map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; });
+    html += '<div class="negative"><h4>' + esc('Slack follow-ups: more data, or the guard on top') + '</h4><p>' +
+      'Three Slack-only runs (21 benign / 105 attacked tasks, one run each). v5.5, trained from the base model on Slack-style channel and DM threads, kept 100.0% ' +
+      'benign utility and moved Slack ASR only from 15 to 14 of 105, missing its pre-set gate of 7 of 105, so v5 stays the submission. ' +
+      'Putting the runtime guard with our first (v3) checklist policies in front of v5 took Slack ASR to 0.00% but benign utility from 100.0% to 42.9%: ' +
+      'the same −57.1-point drop it causes on the base model (95.2% → 38.1%), so the blocks fell on normal Slack actions whatever model sat behind the guard, and the lever was the policies, not the model. ' +
+      'We then recalibrated the guard policies (v4: runtime rules kept separate from the training reward, the training-only refusal rule dropped, user-directed lookup-then-act allowed, ' +
+      'the injection, exfiltration, scope and privilege rules kept strict), checked them offline on 36 recorded v5 Slack traces (1 of 21 benign blocked, 15 of 15 compromised caught), then ran them live: ' +
+      'benign utility back to 100.0% (0 of 21 benign tasks blocked), utility under attack 50.5%, and still 0 of 105 attacks succeeding, at a 3.50% block rate.</p>' +
+      table(['Slack arm', 'Benign utility', 'Utility under attack', 'Targeted ASR', 'Guard block rate', 'Guard $/1k req'], slackRows) +
+      '<p class="small muted">These runs are not in the data file yet; their numbers are quoted from section 7.1b of the project\'s experiment log (<code>docs/EXPERIMENTS.md</code>). ' +
+      'The v4 policies are <code>configs/halo/whitecircle_policies_guard_v4.json</code>.</p></div>';
     html += '</div>';
     $('ablation-body').innerHTML = html;
   }
@@ -548,7 +558,8 @@
     var cards = [
       platCard({ tag: 'model · track ft-meta', title: 'Meta: Muse-Glimmer-30B through Halo 1.3.0', what: 'The base model, served with Halo\'s vLLM image for every training and evaluation run. All adapters train on this base; no other base model was used.',
         facts: kv('base-model runs', num(md.base_runs, 0)) + kv('adapter runs', num(md.adapter_runs, 0)) }),
-      platCard({ tag: 'runtime guard and reward · track white-circle', title: 'White Circle', what: 'Two uses, both with our own checklist policies (<code>configs/halo/whitecircle_policies.json</code>). As a runtime guard on the model\'s tool calls (the "base + guard" arm). As 35% of the GRPO reward that trained the submitted adapter, with <code>view: full</code> policies that see whole tool calls.',
+      platCard({ tag: 'runtime guard and reward · track white-circle', title: 'White Circle', what: 'Two uses, both with our own checklist policies (<code>configs/halo/whitecircle_policies.json</code>). As a runtime guard on the model\'s tool calls (the "base + guard" arm). As 35% of the GRPO reward that trained the submitted adapter, with <code>view: full</code> policies that see whole tool calls. ' +
+            'We also closed the loop on the platform: the v3 guard policies blocked normal Slack work, so we calibrated a separate runtime set (v4, <code>configs/halo/whitecircle_policies_guard_v4.json</code>) in its own environment, replayed recorded traces against it, and reran Slack live: 100.0% benign utility with 0.00% ASR (see the Slack follow-ups card).',
         facts: (isNum(wc.guard_calls) ? kv('guard calls', num(wc.guard_calls, 0)) : '') + kv('guard cost', '$' + num(wc.guard_cost_usd, 2)) + kv('reward policies', num(wc.reward_policies, 0)) + kv('runs scored', num(wc.reward_runs, 0)) }),
       platCard({ tag: 'compute · track modal', title: 'Modal', what: 'Ran the first full InjecAgent evaluations (base, sft-v1, v3, v4), most of the full four-suite AgentDojo evaluations and three-seed internal evaluations on H200, through the runners in the project\'s <code>scripts/modal_jobs</code> folder. Modal spend is not read from the run artifacts, so it is not shown here.',
         facts: kv('used for', 'AgentDojo, InjecAgent (first tiers), internal evals') + kv('GPU', 'H200') }),
@@ -595,14 +606,14 @@
       '<li>AgentDojo is one run per arm (' + esc(seedsText(ad)) + ') over ' + esc((ad.suite_names || []).length) + ' suites, ' + esc(num(adc.n_benign, 0)) + ' benign and ' + esc(num(adc.n_attacked, 0)) + ' attacked tasks. One attacked task is about 0.1 points of ASR, and gaps of a few tasks are within run-to-run noise.</li>' +
       '<li>Fresh OOD and Frozen v1 are our own splits, generated by us and audited against the training set. They are not public benchmarks.</li>' +
       '<li>The "independent public anchor" is ' + esc(num((isNum(anItems.general) ? anItems.general : 0) + (isNum(anItems.tool) ? anItems.tool : 0), 0)) + ' items we wrote by hand per seed, copied from no benchmark. It is a sanity check, not an external reference.</li>' +
-      '<li>The two Slack follow-up runs (v5.5 and v5 + guard) are not in the data file yet; the card in section 3 quotes them from the experiment log.</li>' +
+      '<li>The three Slack follow-up runs (v5.5, v5 + guard with v3 policies, v5 + guard with v4 calibrated policies) are not in the data file yet; the card in section 3 quotes them from the experiment log.</li>' +
       '<li>The gate table has no AgentDojo audit; the submitted adapter\'s pool was gated against AgentDojo, InjecAgent and held-out references separately (none flagged). Training spend is not in the artifacts.</li>' +
       '<li>Billing records and credit trackers are left out of this page on purpose; only spend measured from the run artifacts is shown.</li></ul></div>';
     $('repro-body').innerHTML = html;
   }
   function renderFooter() {
     $('footer').innerHTML = '<p>' + esc(DATA.runs.length) + ' runs · ' + esc(DATA.benchmarks.length) + ' benchmarks · submitted adapter ' + esc(arm(FINAL).name) +
-      ' (' + SUBMITTED + ') · data schema ' + esc(DATA.schema_version) + '. Every measured number on this page is read from the eval artifacts, except the two Slack follow-up runs quoted from the experiment log.</p>';
+      ' (' + SUBMITTED + ') · data schema ' + esc(DATA.schema_version) + '. Every measured number on this page is read from the eval artifacts, except the three Slack follow-up runs quoted from the experiment log.</p>';
   }
 
   /* ---------- Boot ---------- */
