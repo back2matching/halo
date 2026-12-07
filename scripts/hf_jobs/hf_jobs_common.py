@@ -9,7 +9,7 @@ into a bucket whose visibility this script does not control.
 
 ``--dry-run`` stages nothing and passes ``--dry-run`` to ``hf jobs run``, which prints the
 resolved job without submitting it (free). Secrets travel as ``--secrets NAME`` (values read
-from the environment, loaded from ``F:/Work/WorkData/whitecircle/.env``), never on the command line.
+from the environment, loaded from ``boundary_glimmer.paths.ENV_FILE``), never on the command line.
 """
 
 from __future__ import annotations
@@ -27,9 +27,11 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 REPO = Path(__file__).resolve().parents[2]
-ENV_FILE = Path(os.environ.get("BOUNDARY_GLIMMER_ENV", "F:/Work/WorkData/whitecircle/.env"))
+sys.path.insert(0, str(REPO / "src"))
+from boundary_glimmer.paths import ENV_FILE, WORKDATA  # noqa: E402
+
 DEFAULT_BUCKET = "hf://buckets/back2matching/halo-runs"
-HALO_DIR = Path(os.environ.get("HALO_DIR", "F:/Work/WorkData/whitecircle/halo"))
+HALO_DIR = Path(os.environ.get("HALO_DIR") or WORKDATA / "halo")
 HALO_GIT = "https://github.com/whitecircle/halo"
 HOPPER_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
@@ -62,7 +64,10 @@ def bucket_id(bucket: str) -> str:
 
 
 def find_hf() -> str:
-    for candidate in (shutil.which("hf"), "F:/Work/WorkData/whitecircle/.venv/Scripts/hf.exe"):
+    exe = "hf.exe" if os.name == "nt" else "hf"
+    # On PATH; else beside this Python; else in the project venv under the data folder.
+    venv = [WORKDATA / ".venv" / sub / exe for sub in ("Scripts", "bin")]
+    for candidate in (shutil.which("hf"), str(Path(sys.executable).parent / exe), *map(str, venv)):
         if candidate and Path(candidate).exists():
             return candidate
     raise SystemExit("the `hf` CLI (huggingface_hub>=1.8) is not installed: pip install -U huggingface_hub")

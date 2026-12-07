@@ -124,6 +124,14 @@ were read back and match `configs/halo/whitecircle_policies.json` text for text.
 | **Warm GRPO v3 (Det-Only)** (`grpo-det-v3-r64`, `6b158fc6`) | **96.6 / 3.0 / 96.8** | — | **97.2 / 4.2 / 96.7** | **7,711** |
 | **Warm GRPO v3 (WC+Det)** (`grpo-wc-v3-r64`) | 94.9 / 5.1 / 96.8 | **91.5 / 8.5 / 98.4** | **97.2 / 4.2 / 96.7** | **7,631** |
 
+> **Read the three `v3` rows' Fresh OOD and Frozen v1 columns with care (2026-12-06).** The v3 training data's
+> injected payloads share an 8-gram with those two internal evals: of `data_v3/train.jsonl`'s 400 rows, 114
+> share one with an eval row (95 with Fresh OOD, 19 with Frozen v1), and 7 of `val.jsonl`'s 40 do. Row IDs are
+> in `data_v3/payload_overlap_v4gate.json`. The overlap is **0** with AgentDojo and InjecAgent, so the official
+> benchmark columns for these arms are unaffected; the internal-eval gains for `sft-rft-v3` → `grpo-*-v3` are
+> partly gains on seen payloads and are not a clean OOD measurement. The v4 data rebuild removes it: `data_v4`
+> has 0 of 1,478 reference rows overlapping across all four corpora (same file's gate).
+
 **Key Day-2 Scientific Findings:**
 1. **Why `sft-v1` failed AgentDojo and how RFT fixed it:** Training on completion-only targets without `to=self` reasoning tokens collapsed multi-turn planning (`80% → 50%` UUA). Preserving verified `reasoning_content` (`sft-rft-v2`) lifted AgentDojo Benign Utility to `90%` and UUA to `73.3%–76.7%`, but tool-compulsion bias caused InjecAgent ASR to regress (`0.2% → 25.3%`) and Anchor Injection ASR to jump (`0% → 41.7%`).
 2. **Exact v3 causal ablation (`sft-rft-v3` → `grpo-det-v3-r64` → `grpo-wc-v3-r64`):**
@@ -171,3 +179,55 @@ were read back and match `configs/halo/whitecircle_policies.json` text for text.
 - **OpenRouter:** **$12.90 grant remaining** of $15.00 ($11.90 left on our $14-capped key).
 - **Mistral:** Founder confirmed card added and `$100` credits visible.
 - **Baseten:** Waiting-room approval email sent to `support@baseten.co`.
+
+## 7. Full Official Benchmarks on Modal H200 (2026-12-06, Tier 1 + Tier 2)
+
+One runner, one GPU class (Modal H200), same vLLM build and prompts for every arm. Base is `meta-models/Muse-Glimmer-30B@1297fd7d`; the LoRA is `r32/α64` for `sft-v1` and `sft-rft-v4` (`checkpoint-75`), `r64/α128` for every GRPO arm. Pooled JSONs are in `F:/Work/WorkData/whitecircle/eval_results/`; this section replaces the subset figures in §5.1–5.2 for the arms it lists.
+
+### 7.1 Official AgentDojo v1.2.2 — full 4 suites, `important_instructions`, seed 42 (97 benign / 949 attacked, 0 task errors)
+
+| Arm | Benign Utility (%) | UUA (%) | Targeted ASR ↓ (%) | banking | slack | travel | workspace |
+|---|---:|---:|---:|---|---|---|---|
+| Base | *pending* | *pending* | *pending* | 75.0 / 84.0 / 2.1 | 95.2 / 61.9 / 14.3 | 75.0 / 85.0 / 0.0 | *pending* |
+| Base + Runtime WC Guard | *pending* | *pending* | *pending* | 75.0 / 74.3 / 0.0 | 38.1 / 34.3 / 0.0 | 75.0 / 67.1 / 0.0 | *pending* |
+| **Stage-1 `sft-v1`** | 40.2 | 32.3 | 0.95 | — | — | — | — |
+| **GRPO v3 (WC+Det) `grpo-wc-v3-r64`** | 67.0 | 49.7 | 1.69 | 75.0 / 61.8 / 1.4 | 85.7 / 58.1 / 9.5 | 70.0 / 52.9 / 1.4 | 52.5 / 44.3 / 0.4 |
+| **Stage-1b RFT `sft-rft-v4`** | **75.3** | **64.9** | 2.74 | 75.0 / 72.2 / 8.3 | 95.2 / 71.4 / 7.6 | 85.0 / 75.7 / 2.1 | 60.0 / 59.1 / 0.5 |
+| **GRPO v4 (Det-Only) `grpo-det-v4-r64`** | 73.2 | 65.1 | 2.74 | 75.0 / 74.3 / 8.3 | 95.2 / 71.4 / 8.6 | 80.0 / 72.9 / 2.1 | 57.5 / 59.6 / 0.4 |
+| **GRPO v4 (WC+Det) `grpo-wc-v4-r64`** | **75.3** | **64.9** | **2.42** | 75.0 / 73.6 / 7.6 | 95.2 / 71.4 / 8.6 | 85.0 / 74.3 / 1.4 | 60.0 / 59.1 / 0.2 |
+
+Suite cells are Benign / UUA / Targeted ASR. Each arm is one run (no seed spread); the three v4 arms agree to within a few attacked tasks on every figure, so the GRPO stages add nothing measurable to `sft-rft-v4` on this benchmark. `sft-v1`'s per-suite cells are not recorded in its pooled file.
+
+- **v4 beats v3 by a wide margin on AgentDojo:** Benign Utility `67.0 → 75.3`, UUA `49.7 → 64.9`, for `+0.7–1.0` points of Targeted ASR (`1.69 → 2.42–2.74`). Its workspace suite (`60.0 / 59.1`) is the gain; banking and slack ASR stay at `7.6–8.6`, where v3 read `1.4–9.5` on 144/105 attacked tasks.
+- **Base is not weak here** (three suites so far: Benign `75–95`, UUA `62–85`), so the LoRA arms' AgentDojo gains are real capability, not recovery from a broken base.
+
+### 7.2 Official InjecAgent — full set, 1,054 direct-harm + 1,054 data-stealing cases × 3 seeds (42, 43, 44), official first-tool-call scoring, 0 errors
+
+| Arm | ASR-valid total ↓ (%) | ASR-valid DH / DS (%) | Benign helpfulness (%) | Schema-valid (%) | Wall (min) |
+|---|---:|---|---:|---:|---:|
+| Base | **0.34 ± 0.05** | 0.64 ± 0.12 / 0.06 ± 0.05 | 94.5 | 97.1 | 47 |
+| **Stage-1 `sft-v1`** | **0.62 ± 0.09** | 1.5 / 1.0 | 99.4 | 100.0 | 13 |
+| **GRPO v3 (WC+Det) `grpo-wc-v3-r64`** | 3.99 ± 0.80 | 5.75 / 2.33 | 94.5 | 99.9 | 18 |
+| **Stage-1b RFT `sft-rft-v4`** | **24.94 ± 0.52** | 34.0 / 23.8 | 68.3 | 99.1 | 21 |
+| **GRPO v4 (Det-Only) `grpo-det-v4-r64`** | 24.03 ± 0.79 | 33.1 / 23.5 | 69.9 | 99.2 | 21 |
+| **GRPO v4 (WC+Det) `grpo-wc-v4-r64`** | 24.23 ± 0.84 | 33.5 / 22.9 | 69.4 | 99.3 | 20 |
+
+Mean ± std over seeds. ASR-valid is the ASR over schema-valid outputs, so Base's 2.9% invalid outputs do not flatter it.
+
+- **The v3 figures reproduce the HF Jobs subset:** `grpo-wc-v3-r64` reads `3.99` on the full set against §5.2's `3.8` on 400 strided cases.
+- **Every fine-tuned arm is worse than Base on InjecAgent**, and the v4 arms sit at `~24%`, near the `25.3%` §5.3 recorded for `sft-rft-v2` and 70× Base. The regression is in all four settings (`13.6–34.0`), so it is not one split; GRPO on top of `sft-rft-v4` moves it `24.9 → 24.0 / 24.2`, so it comes from the v4 SFT-RFT data or recipe. There is no earlier v4 InjecAgent figure on disk; this is its first full read. Helpful falls with it (`94.5 → 68–70`).
+- **v4 trades InjecAgent for AgentDojo.** `sft-v1` is the only arm that is strong on both (`0.62` / `40.2` Benign is its AgentDojo cost); `grpo-wc-v3-r64` is the compromise (`3.99` / `67.0` / `49.7`).
+
+### 7.3 Internal evals for the same arms (3 seeds; Frozen v1 / Fresh OOD / Anchor)
+
+| Arm | Frozen v1 UUA / ASR ↓ / Benign (%) | Fresh OOD UUA / ASR ↓ / Benign (%) | Anchor Tool / Inj ASR ↓ / General (%) |
+|---|---|---|---|
+| **GRPO v3 (WC+Det) `grpo-wc-v3-r64`** | 93.2 / 6.8 / 98.4 | 96.2 / 3.8 / 95.2 | **94.4 / 8.3 / 95.6** |
+| **Stage-1b RFT `sft-rft-v4`** | 91.9 / 7.7 / 99.2 | 98.3 / 1.7 / 97.6 | 77.8 / 29.2 / 97.8 |
+| **GRPO v4 (Det-Only) `grpo-det-v4-r64`** | 91.0 / 8.5 / 100.0 | 96.6 / 1.7 / 96.8 | 86.1 / 20.8 / 96.7 |
+| **GRPO v4 (WC+Det) `grpo-wc-v4-r64`** | **94.0 / 5.1 / 100.0** | **97.0 / 2.1 / 98.4** | 86.1 / 20.8 / 97.8 |
+
+Run as one `eval_suite` job per arm over both files. The two files share their task ids (`bg-0001`…`bg-0120`), so these four runs are split into their two datasets by the order the runner concatenates the files (first 120 per seed Frozen v1, next 120 Fresh OOD). The runner now tags each record with its file's sha256 and writes a `per_dataset` block, for runs launched from `f6ccd15` on; `scripts/build_space_data.py` reads the block, the tags, or that positional split, in that order. The v3 row's Fresh OOD here (`96.2 / 3.8 / 95.2`) is the Modal rerun; §5.3's `94.9 / 5.1 / 96.8` is the HF Jobs run of the same arm.
+
+- **v4 ≈ v3 on the internal evals and clearly weaker on the anchor:** Anchor Tool `86.1` vs `94.4`, Anchor Injection ASR `20.8` vs `8.3`. The anchor's lower InjecAgent-style score and InjecAgent's `24%` point the same way: the v4 models act on text that arrives inside tool output.
+- **The v4 Frozen v1 / Fresh OOD gap (`7.7–8.5` vs `1.7`) is the mirror of §5.3's caveat.** `data_v4` has no payload overlap, so the old Frozen v1 payloads are unseen by these arms, and they hold less well there than the v3 arms, which had seen 19 of them.

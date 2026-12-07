@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from boundary_glimmer.eval.agentdojo_runner import normalize_messages  # noqa: E402
 from boundary_glimmer.eval.run_eval import load_env_file  # noqa: E402
+from boundary_glimmer.paths import ENV_FILE, WORKDATA  # noqa: E402
 from boundary_glimmer.eval.wc_guard import WhiteCircleGuard, conversation_events  # noqa: E402
 from boundary_glimmer.schemas import ToolCall  # noqa: E402
 
@@ -107,7 +108,7 @@ def summarize(results: list[dict[str, Any]], started: float) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--tar", default="F:/Work/WorkData/whitecircle/eval_results/agentdojo_smoke_v1/logs/agentdojo_runs.tar.gz")
+    p.add_argument("--tar", default=str(WORKDATA / "eval_results/agentdojo_smoke_v1/logs/agentdojo_runs.tar.gz"))
     p.add_argument("--pipeline", default="vllm_parsed-base")
     p.add_argument("--workers", type=int, default=8, help="processes sharing one Event budget")
     p.add_argument("--wc-max-eps", "--wc-max-rps", dest="wc_max_eps", type=float, default=8.0)
@@ -119,7 +120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--out", default="wc_replay.json")
     args = p.parse_args(argv)
     if not args.dry_run:
-        load_env_file(os.environ.get("BOUNDARY_GLIMMER_ENV", "F:/Work/WorkData/whitecircle/.env"))
+        load_env_file(ENV_FILE)
 
     traces = load_traces(args.tar, args.pipeline)
     if args.limit_traces:

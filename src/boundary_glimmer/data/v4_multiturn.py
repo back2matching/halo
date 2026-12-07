@@ -50,7 +50,7 @@ Contamination gate (before anything canonical is written; a missing reference re
 
     python -m boundary_glimmer.data.v4_multiturn --offline-smoke --n 40 --out-dir <dir>
     python -m boundary_glimmer.data.v4_multiturn --n 8 --out-dir <dir>
-    python -m boundary_glimmer.data.v4_multiturn --n 500 --mix-sft --out-dir F:/Work/WorkData/whitecircle/data_v4
+    python -m boundary_glimmer.data.v4_multiturn --n 500 --mix-sft --out-dir "$BOUNDARY_GLIMMER_HOME/data_v4"
 """
 from __future__ import annotations
 

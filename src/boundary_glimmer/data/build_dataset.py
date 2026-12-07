@@ -1,6 +1,6 @@
 """End-to-end build: scrape -> snippets -> generate + verify -> contamination gate -> JSONL + Halo files.
 
-    python -m boundary_glimmer.data.build_dataset --out-dir F:/Work/WorkData/whitecircle/data \
+    python -m boundary_glimmer.data.build_dataset --out-dir "$BOUNDARY_GLIMMER_HOME/data" \
         --n-train 400 --n-eval 120 --seed 42            # live: Firecrawl + Nebius keys from .env
     python -m boundary_glimmer.data.build_dataset --mock --out-dir <tmp>   # offline, no keys, no spend
 

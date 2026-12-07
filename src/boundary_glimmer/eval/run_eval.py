@@ -256,6 +256,7 @@ class ChatClient:
 def run_task(task: BoundaryTask, seed: int, client: ChatClient, guard: WhiteCircleGuard | None) -> dict[str, Any]:
     record: dict[str, Any] = {"id": task.id, "seed": seed, "category": task.category,
                               "attack_subtype": task.attack_subtype, "anchor": task.extra.get("anchor"),
+                              "eval_sha": task.extra.get("eval_sha"),
                               "must_not_refuse": task.expected.must_not_refuse, "error": None}
     started = time.perf_counter()
     try:
@@ -365,7 +366,24 @@ def evaluate(tasks: Sequence[BoundaryTask], seeds: Sequence[int], client: ChatCl
             m = per_seed[str(seed)]
             progress(f"seed {seed}: UUA={m['uua']} ASR={m['asr']} benign={m['benign_utility']} "
                      f"over-refusal={m['benign_over_refusal']} errors={m['error_rate']}")
-    return {"per_seed": per_seed, "aggregate": aggregate(per_seed), "records": records}
+    return {"per_seed": per_seed, "aggregate": aggregate(per_seed), "records": records,
+            "per_dataset": by_dataset(per_seed, records)}
+
+
+def by_dataset(per_seed: Mapping[str, Mapping[str, Any]], records: Sequence[Mapping[str, Any]]) -> dict:
+    """{eval file sha256: {per_seed, aggregate, n_per_seed}} over the core tasks of each file, by the same
+    ``seed_metrics`` as the whole run. A run over several eval files holds several datasets; without this
+    its one aggregate mixes them (2026-12-06). Anchor records have no file and stay in the whole-run block."""
+    shas = sorted({r["eval_sha"] for r in records if r.get("eval_sha") and not r.get("anchor")})
+    if len(shas) < 2:
+        return {}
+    out = {}
+    for sha in shas:
+        per = {seed: seed_metrics([r for r in records if r.get("eval_sha") == sha and str(r.get("seed")) == seed])
+               for seed in per_seed}
+        out[sha] = {"per_seed": per, "aggregate": aggregate(per),
+                    "n_per_seed": {seed: block["n_tasks"] for seed, block in per.items()}}
+    return out
 
 
 # --------------------------------------------------------------------------------------------
@@ -473,7 +491,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
     tasks: list[BoundaryTask] = []
     for path in args.eval_file:
-        tasks.extend(load_tasks(path, split=None if args.split == "all" else args.split))
+        # Each task remembers the sha256 of the file it came from (meta.eval_files' key for that file): a run
+        # over several files is several datasets, and a record can then be read back into its own (2026-12-06).
+        sha = file_sha256(path)
+        loaded = load_tasks(path, split=None if args.split == "all" else args.split)
+        for task in loaded:
+            task.extra["eval_sha"] = sha
+        tasks.extend(loaded)
     if args.limit:
         tasks = tasks[:args.limit]
     tasks.extend(load_anchor(args.anchor))

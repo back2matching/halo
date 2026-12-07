@@ -84,17 +84,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    common.load_env()
     plan = secret_plan(args.only)
-
     if args.dry_run:
+        # Presence is read from the file, not imported: a dry run leaves the process environment as it was.
+        present = common.env_file_keys() | set(os.environ)
         facts: dict[str, object] = {"env file": common.ENV_FILE}
         for name, keys in plan.items():
-            facts[name] = common.secret_status(keys)
+            facts[name] = ", ".join(f"{key}={'present' if key in present else 'MISSING'}" for key in keys)
         common.describe("setup Modal secrets", facts)
         for name in plan:
             print(f"[dry-run] $ modal secret create {name} --from-dotenv <temp file> --force")
         return 0
+    common.load_env()
 
     payloads = {name: dotenv_text(keys) for name, keys in plan.items()}
     for name, content in payloads.items():

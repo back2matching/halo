@@ -1,7 +1,7 @@
 ---
 title: BoundaryGlimmer — Policy Internalization for Muse-Glimmer-30B
 emoji: 🛡️
-colorFrom: slate
+colorFrom: gray
 colorTo: indigo
 sdk: static
 app_file: index.html

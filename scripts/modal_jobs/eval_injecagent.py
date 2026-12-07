@@ -322,7 +322,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     with app.run(detach=args.detach):
         if not args.finalize_only:
             results = common.spawn_and_wait(run_group.with_options(secrets=secrets, timeout=plan.timeout),
-                                            [(script,) for _, _, script in plan.groups], limit=plan.timeout + 600)
+                                            [(script,) for _, _, script in plan.groups], limit=plan.timeout + 600,
+                                            progress=common.volume_progress(
+                                                [f"{plan.run_dir}/{name}" for name, _, _ in plan.groups]))
             for (name, _, _), result in zip(plan.groups, results):
                 if isinstance(result, BaseException):
                     print(f"{name}: FAILED {type(result).__name__}: {result}")

@@ -218,6 +218,7 @@ def shard_script(plan: Plan, shard: Shard) -> str:
                f"{common.AGENTDOJO}; }} || python3 -m pip install --quiet --no-cache-dir --target {DEPS} "
                f"{common.AGENTDOJO}")
     lines = ["set -uo pipefail", *common.status_open(out), f"mkdir -p {q(out)}/logs {q(out)}/results {RUNS}",
+             *common.progress_open(out, RUNS),
              *serve[:2],
              # Install while vLLM loads the model; a failed install fails the job before any GPU time is wasted on it.
              f"( {install} ) > {q(out)}/logs/agentdojo_install.log 2>&1 || "
@@ -250,6 +251,7 @@ def shard_script(plan: Plan, shard: Shard) -> str:
         if unit.parts > 1:
             lines.append("fi")
     lines.append("for pid in $PIDS; do wait $pid || STATUS=1; done")
+    lines += common.progress_close()
     lines.append(f"cp -r {RUNS}/. {q(out)}/runs/ || STATUS=1")
     lines += common.status_close(out)
     return "\n".join(lines)
@@ -562,7 +564,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     with app.run(detach=args.detach):
         if not args.finalize_only:
             results = common.spawn_and_wait(run_shard.with_options(secrets=secrets, timeout=plan.timeout),
-                                            [(shard.script,) for shard in plan.shards], limit=plan.timeout + 600)
+                                            [(shard.script,) for shard in plan.shards], limit=plan.timeout + 600,
+                                            progress=common.volume_progress(
+                                                [f"{plan.run_dir}/shards/{shard.name}" for shard in plan.shards]))
             for shard, result in zip(plan.shards, results):
                 if isinstance(result, BaseException):
                     print(f"{shard.name}: FAILED {type(result).__name__}: {result}")

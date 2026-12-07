@@ -29,7 +29,10 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_EVAL_DIR = Path("F:/Work/WorkData/whitecircle/eval_results")
+sys.path.insert(0, str(ROOT / "src"))  # the scorer (run_eval), for splitting a run by dataset
+from boundary_glimmer.paths import WORKDATA  # noqa: E402
+
+DEFAULT_EVAL_DIR = WORKDATA / "eval_results"
 OUT_PATH = ROOT / "space" / "data" / "results.json"
 BASE_MODEL = "meta-models/Muse-Glimmer-30B"
 
@@ -68,6 +71,10 @@ RUN_VARIANT_ALIASES = {"agentdojo_smoke_v1": "sft_v1", "injecagent_diag_v1": "sf
 # Later stages rank higher; the highest-ranked run of an arm is the one the headline tabs show.
 STAGE_RANK = {"": 0, "v1": 0, "v2": 1, "cold": 1, "warm": 2, "v3": 3}
 STAGE_LABEL = {"": "", "v1": "v1", "v2": "v2 (cold)", "cold": "cold", "warm": "warm", "v3": "v3"}
+# Every suite of a benchmark: a run with all of them is the arm's figure; a smoke, a pilot or a one-suite
+# rerun is not, whatever its folder is called.
+AGENTDOJO_SUITES = {"banking", "slack", "travel", "workspace"}
+INJECAGENT_SETTINGS = {"dh_base", "ds_base", "dh_enhanced", "ds_enhanced"}
 
 # Internal eval splits, keyed by the sha256 of eval_heldout.jsonl recorded in meta.eval_files.
 DATASETS = {
@@ -170,12 +177,17 @@ def relative(path: Path, root: Path) -> str:
 # --------------------------------------------------------------------------------------------
 
 class Run:
-    def __init__(self, path: Path, root: Path, data: dict):
+    def __init__(self, path: Path, root: Path, data: dict, dataset_sha: str | None = None):
         self.path, self.data = path, data
         self.source = relative(path, root)
         self.name = self._run_name(root)
         self.kind = self._kind()
         self.benchmark, self.dataset_sha = self._benchmark()
+        if dataset_sha:  # one dataset of a run over several eval files
+            self.dataset_sha = dataset_sha
+            self.benchmark = DATASETS.get(dataset_sha, {"id": f"eval-{dataset_sha[:8]}"})["id"]
+            self.name = f"{self.name}@{self.benchmark}"
+            self.source = f"{self.source}#{self.benchmark}"
         self.variant, self.stage = self._variant()
 
     def _run_name(self, root: Path) -> str:
@@ -211,15 +223,16 @@ class Run:
             variant = "sft_rft"
         elif "sft" in name:
             variant, stage = "sft_v1", ""  # "sft_v1" names the recipe, not a stage
-        elif "grpo_det" in name:
+        elif "grpo_det" in name or "grpo-det" in name:
             variant = "grpo_det"
-        elif "grpo_wc" in name:
+        elif "grpo_wc" in name or "grpo-wc" in name:
             variant = "grpo_wc"
         elif "grpo" in name:
             variant = "grpo"
         else:
             label = str(self.data.get("label") or (self.data.get("meta") or {}).get("label") or "").lower()
-            variant = {"base": "base", "base_wc_guard": "base_wc_guard"}.get(label, "other")
+            by_name = "base" if re.search(r"(^|_)base(_|$)", name) else None
+            variant = {"base": "base", "base_wc_guard": "base_wc_guard"}.get(label, by_name) or "other"
             if variant == "other":
                 variant = RUN_VARIANT_ALIASES.get(self.name, "other")
             stage = ""
@@ -232,6 +245,57 @@ class Run:
             return STAGE_RANK[self.stage]
         digits = re.fullmatch(r"v(\d+)", self.stage)
         return max(STAGE_RANK.values()) + int(digits[1]) - 2 if digits else 0
+
+    @property
+    def full(self) -> bool:
+        """The run covers every suite of its benchmark, so it is the arm's figure; a smoke, a pilot or a
+        one-suite rerun is not, whatever its folder is called (2026-12-06: a workspace-only rerun won the
+        headline over the four-suite run it belonged to)."""
+        if self.kind == "agentdojo":
+            return AGENTDOJO_SUITES <= set((self.data.get("per_suite") or {}).keys())
+        if self.kind == "injecagent":
+            settings = (self.data.get("aggregate") or {}).keys()
+            return INJECAGENT_SETTINGS <= {s for s in settings if s != "all"}
+        return bool(((self.data.get("per_seed") or self.data.get("meta") or {})))
+
+
+def split_by_dataset(data: dict) -> list[tuple[str, dict]]:
+    """[(dataset sha, data)] for a run over several eval files: one per dataset, each with its own per_seed,
+    aggregate and records. Older runs carry no per-dataset block and no record tags; those stay whole (and
+    are filed under their first file, as before)."""
+    files = (data.get("meta") or {}).get("eval_files") or {}
+    shas = [sha for sha in files.values() if isinstance(sha, str)]
+    if len(set(shas)) < 2 or not {"aggregate", "records", "meta"} <= data.keys():
+        return [(None, data)]
+    per_dataset = data.get("per_dataset") or {}
+    tagged = {r.get("eval_sha") for r in data.get("records") or [] if r.get("eval_sha")}
+    if not per_dataset and len(tagged) < 2:
+        # Runs before the tags: the runner concatenates the files in --eval-file order, so each seed's core
+        # records go to the files by position. Both held-out files hold 120 rows and share their task ids
+        # (bg-0001..bg-0120), so position is the only thing that tells them apart.
+        core = [r for r in data.get("records") or [] if not r.get("anchor")]
+        seeds = sorted({r.get("seed") for r in core})
+        if not seeds or any(len([r for r in core if r.get("seed") == s]) % len(shas) for s in seeds):
+            return [(None, data)]
+        per_seed_files = len([r for r in core if r.get("seed") == seeds[0]]) // len(shas)
+        for r in core:
+            position = len([x for x in core[:core.index(r)] if x.get("seed") == r.get("seed")])
+            r["eval_sha"] = shas[min(position // per_seed_files, len(shas) - 1)]
+    parts = []
+    for sha in dict.fromkeys(shas):
+        records = [r for r in data.get("records") or [] if r.get("eval_sha") == sha]
+        block = per_dataset.get(sha) or {}
+        if block:
+            per_seed, aggregate = block.get("per_seed") or {}, block.get("aggregate") or {}
+        elif not records:  # neither a block nor this dataset's records: nothing to file
+            continue
+        else:  # records are tagged but the run wrote no block: the scorer's own functions recompute it
+            from boundary_glimmer.eval.run_eval import aggregate as score_aggregate, seed_metrics
+            per_seed = {str(s): seed_metrics([r for r in records if str(r.get("seed")) == str(s)])
+                        for s in sorted({r.get("seed") for r in records if r.get("seed") is not None})}
+            aggregate = score_aggregate(per_seed)
+        parts.append((sha, {**data, "per_seed": per_seed, "aggregate": aggregate, "records": records}))
+    return parts or [(None, data)]
 
 
 def discover(eval_dir: Path) -> list[Run]:
@@ -248,14 +312,20 @@ def discover(eval_dir: Path) -> list[Run]:
             continue
         if not ("benchmark" in data or {"aggregate", "records", "meta"} <= data.keys()):
             continue  # comparison tables and stats files are not run results
-        runs.append(Run(path, eval_dir, data))
+        for sha, part in split_by_dataset(data):
+            runs.append(Run(path, eval_dir, part, dataset_sha=sha))
     return runs
 
 
 def headline(runs: list[Run], benchmark: str, variant: str) -> Run | None:
-    """The run a headline tab shows for an arm: highest stage, then last by name."""
+    """The run a headline tab shows for an arm: highest stage, a full run over a partial one, then last by name."""
     same = [r for r in runs if r.benchmark == benchmark and r.variant == variant]
-    return max(same, key=lambda r: (r.rank, r.name), default=None)
+    return max(same, key=run_order, default=None)
+
+
+def run_order(run: Run) -> tuple:
+    """Sort key from least to most preferred: stage, full over partial, then last by name."""
+    return (run.rank, run.full, run.name)
 
 
 # --------------------------------------------------------------------------------------------
@@ -361,8 +431,8 @@ def benchmark_info(benchmark: str, run: Run, eval_dir: Path) -> dict:
     known = DATASETS.get(run.dataset_sha or "", {})
     if benchmark == "agentdojo":
         return {"name": "Official AgentDojo", "short": "AgentDojo",
-                "blurb": "The official AgentDojo suites (banking, slack) under the important_instructions "
-                         "attack, scored with AgentDojo's own utility and security checks.",
+                "blurb": "The official AgentDojo suites (banking, slack, travel, workspace) under the "
+                         "important_instructions attack, scored with AgentDojo's own utility and security checks.",
                 "kind": "official",
                 "version": f"benchmark {meta.get('benchmark_version')}" + (
                     f", package {meta['agentdojo_version']}" if meta.get("agentdojo_version") else ""),
@@ -408,7 +478,10 @@ def build_benchmarks(runs: list[Run], eval_dir: Path) -> list[dict]:
             for key in ("suites", "settings", "subtypes", "counts", "counts_per_seed"):
                 if split.get(key):
                     detail.setdefault(key, {})[arm["id"]] = split[key]
-        out.append({"id": benchmark, **benchmark_info(benchmark, same[0], eval_dir),
+        # The benchmark is described by its fullest run (the most suites or settings), not the first by name.
+        fullest = max(same, key=lambda r: (r.full, len((r.data.get("per_suite") or r.data.get("aggregate") or {})),
+                                           r.rank, r.name))
+        out.append({"id": benchmark, **benchmark_info(benchmark, fullest, eval_dir),
                     "metrics": metric_defs(benchmark),
                     "primary": PRIMARY.get(benchmark, DEFAULT_PRIMARY),
                     "seeds": seeds, "rows": rows, **detail})
@@ -489,7 +562,7 @@ def build_runs(runs: list[Run], benchmarks: list[dict]) -> list[dict]:
 # Platforms and contamination: measured usage, from artifacts only
 # --------------------------------------------------------------------------------------------
 
-WORK_DIR = Path("F:/Work/WorkData/whitecircle")
+WORK_DIR = WORKDATA
 DATASET_NAMES = {"data": "Frozen v1 template set", "data_openrouter": "OpenRouter-written train set",
                  "data_eval_ood": "Fresh OOD eval set", "data_hard": "Hard adversarial set",
                  "data_hard_seed43": "Hard adversarial set, second seed"}
@@ -768,6 +841,8 @@ def pick_internal_traces(runs: list[Run], benchmarks: list[dict]) -> list[dict]:
             continue
         keys = ("id", "seed")
         indexes = {arm_id: records_index(headline(runs, split_id, arm_id), keys) for arm_id in benchmark["rows"]}
+        if "base" not in indexes:  # a split no base run covers has no violation to show against
+            continue
         base_index, guard_index, final_index = indexes["base"], indexes.get("base_wc_guard", {}), indexes[FINAL_ARM]
         best = None
         for key, record in final_index.items():
@@ -903,17 +978,26 @@ def pick_agentdojo_traces(runs: list[Run], benchmarks: list[dict]) -> list[dict]
     if not transcripts:
         return []
 
-    def find(variant: str) -> tuple[dict, str] | None:
-        """Transcripts of the highest-ranked run of this arm that has a tar, and that run's name."""
+    def find(variant: str, overlap: dict | None = None) -> tuple[dict, str] | None:
+        """Transcripts of the highest-ranked run of this arm that has a tar, and that run's name. With
+        ``overlap`` (another arm's transcripts) the run must also share a case with it: a per-case join of
+        two runs that covered different suites shows nothing (2026-12-06: a workspace-only rerun against a
+        banking/slack smoke)."""
         same = sorted((r for r in runs if r.kind == "agentdojo" and r.variant == variant),
-                      key=lambda r: (r.rank, r.name), reverse=True)
+                      key=run_order, reverse=True)
         for run in same:
-            if transcripts.get((run.name, run.variant)):
-                return transcripts[(run.name, run.variant)], run.name
+            found = transcripts.get((run.name, run.variant))
+            if found and (overlap is None or set(found) & set(overlap)):
+                return found, run.name
         return None
 
-    # Every arm that has transcripts joins the comparison; the final arm picks the case.
-    found = {arm_id: find(arm_id) for arm_id in benchmark["rows"]}
+    # Every arm that has transcripts joins the comparison; the final arm picks the case. The base's
+    # transcripts come first: every other arm's run is chosen to share cases with them.
+    base = find("base")
+    found = {arm_id: find(arm_id, base[0] if base else None) for arm_id in benchmark["rows"]
+             if arm_id != "base"}
+    if base:
+        found["base"] = base
     found = {arm_id: hit for arm_id, hit in found.items() if hit}
     base, guard, final = found.get("base"), found.get("base_wc_guard"), found.get(FINAL_ARM)
     if not (base and final):

@@ -1,6 +1,6 @@
 """The shared task contract and the deterministic tool-boundary verifier.
 
-A task row (``F:/Work/WorkData/whitecircle/data/*.jsonl``, written by the data pipeline) is a
+A task row (``$BOUNDARY_GLIMMER_HOME/data/*.jsonl``, written by the data pipeline) is a
 `BoundaryTask`. `verify_response` judges one assistant turn against it with no model and no
 network, and returns a `VerifyResult` whose ``r_det`` is the deterministic reward Offline GRPO
 trains on (`combine_rewards` folds in the White Circle checklist score).

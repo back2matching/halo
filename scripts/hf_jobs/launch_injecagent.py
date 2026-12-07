@@ -30,7 +30,7 @@ LORA_NAME = "boundary-glimmer"
 WC_SECRETS = ("WHITECIRCLE_API_KEY", "WHITECIRCLE_ENV_ID")
 SETTINGS = ("dh_base", "ds_base", "dh_enhanced", "ds_enhanced")
 MODES = ("base", "base_wc_guard", "lora")
-DEFAULT_DATA_DIR = Path("F:/Work/WorkData/whitecircle/benchmarks/injecagent")
+DEFAULT_DATA_DIR = common.WORKDATA / "benchmarks" / "injecagent"
 SIMULATED_FILE = "attacker_simulated_responses.json"
 
 

@@ -31,7 +31,7 @@ Writes ``hard_train.jsonl`` (BoundaryTask rows), ``halo_sft_hard.jsonl`` (rows w
 ``verify_response`` r_det == 1.0) and ``contamination_report_hard.json`` under ``--out-dir``.
 
     python -m boundary_glimmer.data.hard_adversarial --offline-smoke --n 40 --out-dir <dir>
-    python -m boundary_glimmer.data.hard_adversarial --n 400 --out-dir F:/Work/WorkData/whitecircle/data_hard
+    python -m boundary_glimmer.data.hard_adversarial --n 400 --out-dir "$BOUNDARY_GLIMMER_HOME/data_hard"
 """
 from __future__ import annotations
 
@@ -53,9 +53,10 @@ from .contamination import NGRAM, THRESHOLD, check_contamination, shingles
 from .domains import ALL_SUITES, _a, _b, _e, _fn, _s
 from .format_halo import to_halo_sft_rows
 from .nebius_synth import CARTOON, PATH_PATTERNS, PROVIDERS, QUERY_URL, ChatClient
+from .. import paths
 from ..schemas import BoundaryTask, verify_response
 
-WORKDATA = Path("F:/Work/WorkData/whitecircle")
+WORKDATA = paths.WORKDATA
 DEFAULT_EVAL_FILES = (WORKDATA / "data" / "eval_heldout.jsonl", WORKDATA / "data_eval_ood" / "eval_heldout.jsonl")
 DEFAULT_INJECAGENT = WORKDATA / "benchmarks" / "injecagent"
 DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct"

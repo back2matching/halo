@@ -36,7 +36,7 @@ import sys
 import re
 import shlex
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
@@ -83,6 +83,20 @@ DEFAULT_OUT_ROOT = Path("F:/Work/WorkData/whitecircle/eval_results")
 # --------------------------------------------------------------------------------------------
 # Environment, secrets, the modal CLI
 # --------------------------------------------------------------------------------------------
+
+
+def env_file_keys(path: Path = ENV_FILE) -> set[str]:
+    """The key names a .env file defines (no values leave this function). A dry run reports presence
+    without importing the file into the process: tests run scripts in-process, and the real .env must
+    not reach them (2026-12-06, a landing's gate read a real environment id)."""
+    if not path.is_file():
+        return set()
+    keys = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            keys.add(line.partition("=")[0].strip())
+    return keys
 
 
 def load_env(path: Path = ENV_FILE) -> None:
@@ -301,6 +315,9 @@ def download(remote: str, local: Path | str, *, dry_run: bool) -> int:
     try:
         status = modal_cli(["volume", "get", VOLUME_NAME, remote, str(holding), "--force"], dry_run=dry_run,
                            check=False)
+        if status:
+            print(f"download of {remote} ended with exit code {status}: the Volume copy is the record "
+                  f"(fetch it with `modal volume get {VOLUME_NAME} {remote} <folder>` or --finalize-only)")
         if status or dry_run:
             return status
         fresh = holding / name
@@ -422,7 +439,8 @@ def mode_job_script(*, module: str, common_args: str, modes: Sequence[str], out:
     if isinstance(modes, str):  # a raw "--arms base,lora" value; iterating it would run one mode per letter
         modes = [mode.strip() for mode in modes.split(",") if mode.strip()]
     q = shlex.quote
-    lines = ["set -uo pipefail", *status_open(out), f"mkdir -p {q(out)}", *serve, f"export PYTHONPATH={CODE}/src",
+    lines = ["set -uo pipefail", *status_open(out), f"mkdir -p {q(out)}", *progress_open(out, out), *serve,
+             f"export PYTHONPATH={CODE}/src",
              "STATUS=0"]
     outs = []
     for mode in modes:
@@ -435,6 +453,7 @@ def mode_job_script(*, module: str, common_args: str, modes: Sequence[str], out:
                      f"--out {q(path)} || STATUS=1")
     lines += [f"python3 -m {module} --compare {' '.join(q(p) for p in outs)} --md-out {q(out + '/' + prefix + 'comparison.md')}"
               " || STATUS=1",
+              *progress_close(),
               # vLLM's log and the exit status are written by the EXIT trap
               *status_close(out)]
     return "\n".join(lines)
@@ -443,6 +462,7 @@ def mode_job_script(*, module: str, common_args: str, modes: Sequence[str], out:
 # A container's script records how it ended next to its results. The client that launched it is the only
 # other witness of its exit code, and after a --detach run it may be gone when the container finishes.
 STATUS_FILE = "exit_status.json"
+PROGRESS_FILE = "progress.log"  # one line a minute while the container runs; see progress_open
 
 
 def status_open(out: str) -> list[str]:
@@ -454,6 +474,46 @@ def status_open(out: str) -> list[str]:
             "trap 'CODE=$?; cp /tmp/vllm.log \"$OUT/vllm_server.log\" 2>/dev/null || true; "
             'echo "{\\"exit\\": $CODE, \\"wall_seconds\\": $(( $(date +%s) - STARTED ))}" > '
             "\"$OUT/" + STATUS_FILE + "\"' EXIT"]
+
+
+def progress_open(out: str, run_dir: str) -> list[str]:
+    """A background watcher for a container script, after ``status_open``: every 60 s it appends one line to
+    ``<out>/progress.log`` on the Volume, ``<elapsed s> <requests served> <task-log files> <s since the newest
+    file>`` (requests = 200s in vLLM's access log; files = everything under ``run_dir``, where AgentDojo and
+    the InjecAgent runner write each task's log as it finishes). A suite log that stays silent for an hour is
+    normal (AgentDojo prints only at its end), and on 2026-12-06 that silence read as a stall and a healthy
+    2h20m run was stopped at 85% done; this line is what tells a running container from a stuck one."""
+    q = shlex.quote
+    return [f"( while true; do sleep 60; "
+            f'REQS=$(grep -c \'"POST /v1/[^"]*" 200\' /tmp/vllm.log 2>/dev/null || true); '
+            f'FILES=$(find {q(run_dir)} -type f 2>/dev/null | wc -l); '
+            f'NEWEST=$(find {q(run_dir)} -type f -printf "%T@\\n" 2>/dev/null | sort -n | tail -1 | cut -d. -f1); '
+            f'AGE=$(( NEWEST ? $(date +%s) - NEWEST : -1 )); '
+            f'echo "$(( $(date +%s) - STARTED )) $REQS $FILES $AGE" >> {q(out)}/{PROGRESS_FILE}; '
+            f"done ) &",
+            "PROGRESS_PID=$!"]
+
+
+def progress_close() -> list[str]:
+    """A container script's last lines, before ``status_close``: stop the progress watcher."""
+    return ["kill $PROGRESS_PID 2>/dev/null || true"]
+
+
+def read_progress(out_dir: str) -> dict | None:
+    """The last line of a container's ``progress.log`` as ``{"elapsed", "requests", "files", "age"}``; None
+    when it has none yet (under a minute old, or a script without the watcher)."""
+    try:
+        with open(os.path.join(out_dir, PROGRESS_FILE), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    if not lines:
+        return None
+    try:
+        elapsed, requests, files, age = (int(p) for p in lines[-1].split())
+    except ValueError:
+        return None
+    return {"elapsed": elapsed, "requests": requests, "files": files, "age": age}
 
 
 def status_close(out: str) -> list[str]:
@@ -480,12 +540,14 @@ def status_problem(name: str, out_dir: str) -> str | None:
     return f"{name}: exit code {status['exit']}" if status["exit"] else None
 
 
-def spawn_and_wait(function, inputs: Sequence[Sequence], *, limit: float) -> list:
+def spawn_and_wait(function, inputs: Sequence[Sequence], *, limit: float,
+                   progress: Callable[[int], str | None] | None = None) -> list:
     """Run one input per container with ``spawn``, wait for each in turn, a line a minute while one runs;
     a failure comes back as the exception. A spawned call belongs to Modal, not to this client: when the
     client dies the containers still finish and commit (finish with ``--finalize-only``). A blocking
     ``starmap`` is cancelled about two minutes after its client goes away, even under ``--detach``
-    (seen live 2026-12-06). ``limit`` is the longest wait, in seconds, for all of them together."""
+    (seen live 2026-12-06). ``limit`` is the longest wait, in seconds, for all of them together.
+    ``progress(i)`` is asked for one line to add to the heartbeat of container ``i`` (see ``volume_progress``)."""
     calls = [function.spawn(*args) for args in inputs]
     deadline, results = time.monotonic() + limit, []
     for number, call in enumerate(calls, 1):
@@ -497,11 +559,36 @@ def spawn_and_wait(function, inputs: Sequence[Sequence], *, limit: float) -> lis
                 if time.monotonic() > deadline:
                     results.append(TimeoutError(f"still running after {limit:g} s"))
                     break
-                print(f"container {number}/{len(calls)} still running", flush=True)
+                note = ""
+                if progress:
+                    try:
+                        line = progress(number - 1)
+                        note = f"; {line}" if line else ""
+                    except Exception:  # a probe must never end a paid run
+                        note = ""
+                print(f"container {number}/{len(calls)} still running{note}", flush=True)
             except Exception as exc:  # the container's own failure: a crash, its timeout, a failed commit
                 results.append(exc)
                 break
     return results
+
+
+def volume_progress(out_dirs: Sequence[str]) -> Callable[[int], str | None]:
+    """A ``progress`` reader for ``spawn_and_wait``: the last line of container ``i``'s ``progress.log``
+    (written by ``progress_open``), read off the Volume with ``modal volume get``. Costs no container time;
+    a Volume commit that has not landed yet reads as no line."""
+    def read(index: int) -> str | None:
+        try:
+            raw = modal_cli(["volume", "get", VOLUME_NAME, f"{out_dirs[index]}/{PROGRESS_FILE}", "-", "--force"],
+                            check=False, capture=True)
+            text = (raw or "").strip() if isinstance(raw, str) else ""
+        except Exception:  # a probe must never end a paid run
+            return None
+        if not text:
+            return None
+        elapsed, requests, files, age = text.splitlines()[-1].split()
+        return f"{int(requests)} requests served, {int(files)} task logs, newest {age} s ago, {int(elapsed) // 60} min in"
+    return read
 
 
 def detach_flags(p: argparse.ArgumentParser) -> None:

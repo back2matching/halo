@@ -2,7 +2,8 @@
 
 Everything this package writes (scraped pages, generated rows, provenance) goes under
 DATA_ROOT, outside Git. Keys are read at run time from ENV_PATH and never written anywhere.
-Both paths can be moved with the WHITECIRCLE_DATA_DIR / WHITECIRCLE_ENV_FILE variables.
+Both default under boundary_glimmer.paths (BOUNDARY_GLIMMER_HOME); WHITECIRCLE_DATA_DIR / WHITECIRCLE_ENV_FILE
+still move either one.
 """
 from __future__ import annotations
 
@@ -13,8 +14,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-DATA_ROOT = Path(os.environ.get("WHITECIRCLE_DATA_DIR", "F:/Work/WorkData/whitecircle/data"))
-ENV_PATH = Path(os.environ.get("WHITECIRCLE_ENV_FILE", "F:/Work/WorkData/whitecircle/.env"))
+from .. import paths
+
+DATA_ROOT = Path(os.environ.get("WHITECIRCLE_DATA_DIR") or paths.WORKDATA / "data")
+ENV_PATH = Path(os.environ.get("WHITECIRCLE_ENV_FILE") or paths.ENV_FILE)
 
 _PROVENANCE_LOCK = threading.Lock()
 

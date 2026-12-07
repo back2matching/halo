@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import io
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from typing import Sequence
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
@@ -51,6 +53,21 @@ def run(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, *args], capture_output=True, text=True, env=env, cwd=REPO)
 
 
+def dry_run(module, argv: Sequence[str] = ()) -> str:
+    """A script's --dry-run output, produced in this process. Each child Python costs ~0.4 s of CPU to start
+    and import, and a landing owes the whole gate in 18 s of CPU (landing.json): twenty launches here were
+    most of what this file owed (2026-12-06). train_halo's subcommand parsers take --dry-run after the
+    subcommand; the other scripts take it first or anywhere."""
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = buffer = io.StringIO()
+    try:
+        code = module.main([*argv, "--dry-run"] if module is train_halo else ["--dry-run", *argv])
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+    assert code == 0, buffer.getvalue()
+    return buffer.getvalue()
+
+
 def agentdojo_plan(argv: list[str]):
     return eval_agentdojo.make_plan(eval_agentdojo.parse_args(["--run-name", "t", *argv]))
 
@@ -73,12 +90,12 @@ class DryRunTest(unittest.TestCase):
              "--compose-with", str(ckpt), "--sync", "--dry-run"],
             ["train_halo.py", "merge", "--adapter", str(ckpt), "--gpu", "none", "--dry-run"],
         ]
+        mains = {"setup_secrets.py": setup_secrets, "sync_volume.py": sync_volume, "eval_agentdojo.py": eval_agentdojo,
+                 "eval_injecagent.py": eval_injecagent, "eval_suite.py": eval_suite, "train_halo.py": train_halo}
         for command in commands:
             with self.subTest(command=" ".join(command)):
-                done = run(*[str(SCRIPTS / command[0]), *command[1:]])
-                self.assertEqual(done.returncode, 0, done.stderr[-800:])
-                self.assertIn("[dry-run]", done.stdout)
-                self.assertNotIn("Traceback", done.stderr)
+                printed = dry_run(mains[command[0]], command[1:])
+                self.assertIn("[dry-run]", printed)
 
     def test_bad_inputs_are_refused_before_anything_runs(self):
         refused = [
@@ -470,13 +487,12 @@ class FinalizeTest(unittest.TestCase):
     def test_containers_record_their_exit_and_a_later_finalize_reports_a_bad_one(self):
         # The client that launched a --detach run may be gone when its containers end: each script writes
         # its exit code next to its results, and --finalize-only reads that instead of the client's view.
-        for script in ("eval_agentdojo.py", "eval_injecagent.py", "eval_suite.py"):
-            with self.subTest(script=script):
-                done = run(str(SCRIPTS / script), "--detach", "--finalize-only", "--dry-run")
-                self.assertEqual(done.returncode, 0, done.stderr[-800:])
-                self.assertEqual(done.stdout.count("trap 'CODE=$?;"), 1)
-                self.assertEqual(done.stdout.count(common.STATUS_FILE), 1)
-                self.assertIn("exit $STATUS", done.stdout)
+        for module in (eval_agentdojo, eval_injecagent, eval_suite):
+            with self.subTest(script=module.__name__):
+                printed = dry_run(module, ["--detach", "--finalize-only"])
+                self.assertEqual(printed.count("trap 'CODE=$?;"), 1)
+                self.assertEqual(printed.count(common.STATUS_FILE), 1)
+                self.assertIn("exit $STATUS", printed)
         # The trap fires on the last line's exit and on an early `exit 1`, with the code that was current.
         bash = next((str(p) for p in (Path(shutil.which("git") or ".").parent / "bash.exe",
                                       Path("C:/Program Files/Git/bin/bash.exe"), shutil.which("bash"))
@@ -489,8 +505,60 @@ class FinalizeTest(unittest.TestCase):
                                ("echo failing; exit 1\n", 1)):
                 done = subprocess.run([bash, "-s"], input=head + body, text=True, capture_output=True)
                 self.assertEqual(done.returncode, code, done.stderr)
-                self.assertEqual(common.exit_status(out), {"exit": code, "wall_seconds": 0})
+                status = common.exit_status(out)
+                self.assertIsNotNone(status)
+                self.assertEqual(status["exit"], code)
+                self.assertIsInstance(status["wall_seconds"], int)
+                self.assertGreaterEqual(status["wall_seconds"], 0)
                 self.assertTrue((Path(out) / "vllm_server.log").is_file())
+
+    def test_a_running_container_reports_its_progress_every_minute(self):
+        """A suite log that never grows is normal (AgentDojo prints only at its end), and reading that as a
+        stall stopped a healthy 2h20m run at 85% done (2026-12-06). The watcher's own loop, run once in
+        bash against a fake vLLM log and run folder, must land one line that read_progress can parse."""
+        bash = next((str(p) for p in (Path(shutil.which("git") or ".").parent / "bash.exe",
+                                      Path("C:/Program Files/Git/bin/bash.exe"), shutil.which("bash"))
+                     if p and Path(p).is_file()), None)
+        self.assertIsNotNone(bash, "no bash to run the watcher's loop in")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp).resolve().as_posix() + "/out"
+            run_dir = Path(tmp).resolve().as_posix() + "/runs/workspace"
+            Path(run_dir).mkdir(parents=True)
+            (Path(run_dir) / "user_task_0.json").write_text("{}")
+            Path(out).mkdir()
+            vllm = Path(tmp).resolve() / "vllm.log"
+            vllm.write_text('INFO: 127.0.0.1:1 - "POST /v1/chat/completions HTTP/1.1" 200 OK\n'
+                            'INFO: 127.0.0.1:1 - "POST /v1/chat/completions HTTP/1.1" 200 OK\n'
+                            'INFO: 127.0.0.1:1 - "POST /v1/chat/completions HTTP/1.1" 500 Server Error\n'
+                            'INFO: 127.0.0.1:1 - "GET /v1/models HTTP/1.1" 200 OK\n')
+            # The watcher reads /tmp/vllm.log; give the loop the test's file instead, keeping its own text.
+            lines = [line.replace("/tmp/vllm.log", vllm.as_posix()).replace("sleep 60", "sleep 0")
+                     for line in common.progress_open(out, run_dir)]
+            # Wait deterministically for the first tick to land (avoids MSYS2 subshell scheduling races).
+            wait_line = (f'for _ in $(seq 1 80); do [ -s "{out}/{common.PROGRESS_FILE}" ] && break; '
+                         f'sleep 0.1; done')
+            script = "\n".join(["STARTED=$(date +%s)", *lines,
+                                wait_line, *common.progress_close()]) + "\n"
+            done = subprocess.run([bash, "-s"], input=script, text=True, capture_output=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            status = common.read_progress(out)
+            self.assertIsNotNone(status, f"progress.log empty; stderr={done.stderr!r}")
+            self.assertEqual(status["requests"], 2, Path(out, common.PROGRESS_FILE).read_text())
+            self.assertEqual(status["files"], 1)
+            self.assertGreaterEqual(status["age"], 0)
+            self.assertGreaterEqual(status["elapsed"], 0)
+            # Also exercise volume_progress directly against modal_cli(..., capture=True) -> str.
+            with mock.patch.object(common, "modal_cli", return_value="180 42 7 3\n") as mocked_cli:
+                reader = common.volume_progress(["boundary-glimmer/evals/run/arm"])
+                self.assertEqual(reader(0), "42 requests served, 7 task logs, newest 3 s ago, 3 min in")
+                self.assertEqual(mocked_cli.call_count, 1)
+
+    def test_every_runner_starts_the_progress_watcher_and_stops_it_after_the_work(self):
+        for module in (eval_agentdojo, eval_injecagent, eval_suite):
+            argv = ["--arms", "base", "--suites", "banking"] if module is eval_agentdojo else []
+            printed = dry_run(module, argv)
+            self.assertEqual(printed.count(common.PROGRESS_FILE), 1, module.__name__)
+            self.assertLess(printed.index("PROGRESS_PID=$!"), printed.index("kill $PROGRESS_PID"))
 
     def test_spawned_calls_are_waited_in_order_and_failures_come_back_as_exceptions(self):
         class Call:
@@ -511,6 +579,17 @@ class FinalizeTest(unittest.TestCase):
         self.assertEqual([results[0], results[2]], [0, 3])
         self.assertIsInstance(results[1], RuntimeError)
         print_.assert_called_with("container 1/3 still running", flush=True)
+        # With a progress reader the heartbeat carries the container's own count of work done, and a reader
+        # that fails (a Volume commit not landed) leaves the plain line.
+        with mock.patch("builtins.print") as print_:
+            results = common.spawn_and_wait(types.SimpleNamespace(spawn=lambda *a: Call(0, 1)), [("a",)], limit=600,
+                                            progress=lambda i: "12 requests served")
+            self.assertEqual(results, [0])
+        print_.assert_called_with("container 1/1 still running; 12 requests served", flush=True)
+        with mock.patch("builtins.print") as print_:
+            common.spawn_and_wait(types.SimpleNamespace(spawn=lambda *a: Call(0, 1)), [("a",)], limit=600,
+                                  progress=lambda i: (_ for _ in ()).throw(RuntimeError("no line yet")))
+        print_.assert_called_with("container 1/1 still running", flush=True)
         # Past the limit the wait ends and says so, instead of polling a container that never ends.
         function = types.SimpleNamespace(spawn=lambda *args: Call(None, 10 ** 6))
         with mock.patch.object(common.time, "monotonic", side_effect=[0, 10 ** 9]), \
@@ -650,8 +729,12 @@ class VolumeAndBucketTest(unittest.TestCase):
             with mock.patch.object(common, "modal_cli", return_value=0):
                 with self.assertRaisesRegex(SystemExit, "nothing landed"):
                     common.download("boundary-glimmer/wc/missing.jsonl", Path(tmp) / "y", dry_run=False)
-            with mock.patch.object(common, "modal_cli", return_value=1) as cli:
+            # A failing CLI status is returned untouched and said out loud (a run whose every file landed once
+            # ended "exit 1" with no word why: 2026-12-06).
+            with mock.patch.object(common, "modal_cli", return_value=1) as cli, mock.patch("builtins.print") as out:
                 self.assertEqual(common.download("boundary-glimmer/eval/run-1", Path(tmp) / "x", dry_run=False), 1)
+            self.assertEqual(cli.call_args.args[0][-1], "--force")
+            self.assertIn("ended with exit code 1", out.call_args.args[0])
             self.assertFalse((Path(tmp) / "x").exists())
             # Dry run: the command is described, nothing is moved or removed.
             with mock.patch.object(common, "modal_cli", return_value=0) as cli:
