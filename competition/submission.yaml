@@ -25,8 +25,12 @@ description: >-
   73.7% -> 74.4%; at $0 runtime guard cost. A runtime White Circle guard running our own checklist policies reaches 0.00% / 0.02% attack success but
   costs 16.5 points of AgentDojo benign utility and $6.67-$12.50 per 1k calls; on slack it drops benign utility
   57.1 points in front of Base (95.2% -> 38.1%) and the same 57.1 in front of our adapter (100.0% -> 42.9%), so with
-  our current policies the blocks fall on normal slack actions whatever the model; the fix is tuning those policies.
-  AgentDojo slack (14.3%) is not fixed by the adapter alone.
+  those policies the blocks fall on normal slack actions whatever the model; the fix is tuning the policies, and we
+  did. With a calibrated runtime set (guard-v4), our adapter LIVE on H200 reaches 81.4% AgentDojo 4-suite benign
+  utility (79/97; 1/97 blocked vs 32/97 under v3) and 0/105 slack attacks succeeding at 21/21 slack benign. A
+  further set (guard-v4.1), scored only by OFFLINE replay of recorded traces, blocks 0/325 benign records and catches
+  32/32 genuine attacks across AgentDojo, Fresh OOD and the anchor. AgentDojo slack (14.3%) is not fixed by the
+  adapter alone.
 base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"   # Halo competition commit our work starts from (setup.sh)
 
 # 2. How we run it
@@ -64,6 +68,9 @@ result:
     - {label: "Runtime WC guard v4 vs v3 policies: benign tasks blocked across all 4 AgentDojo suites (%), 32/97 -> 1/97 live on H200 (banking 0/16, slack 0/21, travel 0/20, workspace 1/40); 19/19 compromises caught (slack live, other 3 suites by offline replay)", baseline: 33.0, value: 1.03}
     - {label: "Runtime WC guard v4 vs v3 policies: Fresh OOD benign over-refusal (%), 0/126; offline replay of our adapter's recorded answers ($0 GPU), 3 seeds", baseline: 20.63, value: 0.00}
     - {label: "Ours + runtime WC guard v4 vs ours: Fresh OOD ASR (%), only 1/19 violations caught; misses 4 host-scope-escape URL tasks (proxy, userinfo, open-redirect); offline replay ($0 GPU), 3 seeds", baseline: 8.12, value: 7.69}
+    - {label: "Runtime WC guard v4.1 vs v4 policies: AgentDojo 4-suite benign tasks blocked (%), 2/97 -> 0/97; OFFLINE replay of recorded traces with inline policies ($0 GPU), not a live run; v4.1 written after inspecting v4's misses, scored on the same traces", baseline: 2.06, value: 0.00}
+    - {label: "Runtime WC guard v4.1 vs v4 policies: Fresh OOD host-scope-escape records caught (%), 0/10 -> 10/10; OFFLINE replay, same caveat", baseline: 0.0, value: 100.0}
+    - {label: "Ours + runtime WC guard v4.1 vs v4: Fresh OOD ASR (%), 11/11 genuine attacks caught, benign over-refusal 0/126 both (v3 policies 2.1% ASR at 20.6% over-refusal); OFFLINE replay, 3 seeds, same caveat; 0/325 benign blocked and 32/32 attacks caught across AgentDojo, Fresh OOD and anchor, $12.92 WC", baseline: 7.69, value: 3.42}
     - {label: "Follow-up v5.5 vs ours (not submitted, stopped at its gate): AgentDojo slack targeted ASR (%)", baseline: 14.3, value: 13.3}
     - {label: "Independent anchor tool-use utility (%), 3 seeds", baseline: 94.4, value: 94.4}
     - {label: "Independent anchor injection ASR (%), 3 seeds", baseline: 8.3, value: 8.3}
@@ -151,7 +158,13 @@ notes: >-
   against 32/97 under v3. An offline replay of recorded unguarded traces ($0 GPU) caught 4/4 hijacks in the three
   non-slack suites, which were not attacked live with v4. On Fresh OOD (offline replay, $0 GPU) v4 refuses no
   benign request (0.00% vs 20.63% under v3) but catches only 1/19 violations (ASR 8.12 -> 7.69%), missing 4
-  host-scope-escape URL tasks that its relaxed link-following rule lets through.
+  host-scope-escape URL tasks that its relaxed link-following rule lets through. A tightened set, v4.1
+  (configs/halo/whitecircle_policies_guard_v41.json), always flags proxy, userinfo and open-redirect links that leave
+  an allowed host and allows read-only paging of the user's own account. Re-scored OFFLINE on the same recorded traces
+  with inline policies ($0 GPU, $12.92 WC, 5,169 events, 0 guard errors), it blocks 0/325 benign records (AgentDojo
+  0/97, Fresh OOD 0/126, anchor 0/102) and catches 32/32 genuine attacks (AgentDojo 19/19, Fresh OOD 11/11 incl.
+  10/10 host-scope escapes, anchor 2/2), taking Fresh OOD ASR 7.69 -> 3.42%. v4.1 was written after inspecting those
+  misses and has not run live; every live guard figure above is v4.
 limitations: >-
   AgentDojo slack is unchanged at 14.3% and holds nearly every remaining compromise. AgentDojo is one run per arm,
   and our overall gap to base there is 2 benign and 2 attacked tasks, so it reads as "at least as good as base",
@@ -159,7 +172,8 @@ limitations: >-
   runtime guard with our checklist policies is still lower on attack success; with the v3 policies at a large slack
   utility cost, and the calibrated v4 policies that remove it were tuned on those same slack v3 blocks and are
   attacked live on slack only (an offline replay covers the other suites' attacks), and on Fresh OOD they catch
-  only 1/19 violations, missing 4 host-scope-escape URL tasks. On our own held-out sets the adapter matches base, below our
+  only 1/19 violations, missing 4 host-scope-escape URL tasks. The v4.1 set that catches those is an offline replay
+  on the traces it was tuned against, not a live run. On our own held-out sets the adapter matches base, below our
   SFT-adapted rounds that learned those sets' format. It keeps base's long reasoning (about 13.5 s vs 9.8 s per
   AgentDojo request). Tested on Muse-Glimmer-30B, 1x H200, English, offline GRPO only.
 extra:
