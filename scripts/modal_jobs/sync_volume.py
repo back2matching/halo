@@ -13,7 +13,7 @@ overwritten by mistake.
 Usage::
 
     python scripts/modal_jobs/sync_volume.py ls --dry-run
-    python scripts/modal_jobs/sync_volume.py put F:/Work/WorkData/whitecircle/data/eval_heldout.jsonl boundary-glimmer/data/eval_heldout.jsonl --dry-run
+    python scripts/modal_jobs/sync_volume.py put <data folder>/data/eval_heldout.jsonl boundary-glimmer/data/eval_heldout.jsonl --dry-run
     python scripts/modal_jobs/sync_volume.py get boundary-glimmer/eval/run1 ./out --dry-run
     python scripts/modal_jobs/sync_volume.py from-bucket hf://buckets/back2matching/halo-runs/boundary-glimmer/checkpoints/sft-v1 boundary-glimmer/checkpoints/sft-v1 --dry-run
     python scripts/modal_jobs/sync_volume.py to-bucket boundary-glimmer/eval/run1 hf://buckets/back2matching/halo-runs/boundary-glimmer/eval/run1 --dry-run

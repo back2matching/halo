@@ -60,7 +60,7 @@ def job_script(args: argparse.Namespace, code: str, out: str) -> str:
         merge += ["--base_revision", args.base_revision]
     if args.streaming:
         merge.append("--streaming")
-    verify = f"PYTHONPATH={q(code)}/hf_jobs python3 {q(code)}/hf_jobs/launch_merge_lora.py verify --dir"
+    verify = f"PYTHONPATH={q(code)}/hf_jobs:{q(code)}/src python3 {q(code)}/hf_jobs/launch_merge_lora.py verify --dir"
     lines = [
         common.halo_checkout_script(args.halo_branch),
         f"test -f {q(args.adapter)}/adapter_config.json || {{ echo 'no adapter_config.json in {args.adapter}'; exit 1; }}",

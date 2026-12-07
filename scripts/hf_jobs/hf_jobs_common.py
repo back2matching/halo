@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 REPO = Path(__file__).resolve().parents[2]
+if not (REPO / "src").is_dir():  # staged in a job container as <code>/hf_jobs beside <code>/src
+    REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 from boundary_glimmer.paths import ENV_FILE, WORKDATA  # noqa: E402
 

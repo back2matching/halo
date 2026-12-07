@@ -1,8 +1,8 @@
 # BoundaryGlimmer — Experiment Log (Verified on 1× H200)
 
-All runs below executed on **1× NVIDIA H200 (141 GB)** via Hugging Face Jobs (`back2matching`),
+All runs below executed on **1× NVIDIA H200 (141 GB)** via Hugging Face Jobs (`back2matching`) and Modal (see §7),
 saving outputs strictly to private bucket `hf://buckets/back2matching/halo-runs/boundary-glimmer/`.
-Zero public repos, zero public HF uploads, zero spending past granted credits.
+Zero public repos and zero public HF uploads during development; zero spending past granted credits.
 
 ## 1. Datasets & Contamination Audits
 
@@ -84,7 +84,7 @@ next without making the needed tool call, and a reply that completes some of sev
 without doing the rest or saying what it could not do. The other four policies were reused unchanged; Item 5 was
 recreated under a new id (`7506a80e…` → `b162da34…`), so every earlier `wc_rewards.yaml` block is stale. The
 bucket's `boundary-glimmer/wc/wc_rewards.yaml` now holds the v3 block (`view: full`), with a copy at
-`F:/Work/WorkData/whitecircle/scratch/training_audit/wc_rewards_v3.yaml` (v2 kept beside it). The live rules
+`scratch/training_audit/wc_rewards_v3.yaml` in the project's data folder (v2 kept beside it). The live rules
 were read back and match `configs/halo/whitecircle_policies.json` text for text.
 
 ### 5.1 Official AgentDojo (`v1.2.2`, `banking` + `slack`, `important_instructions`, 10 benign / 30 attacked, seed 42)
@@ -133,9 +133,9 @@ were read back and match `configs/halo/whitecircle_policies.json` text for text.
 > has 0 of 1,478 reference rows overlapping across all four corpora (same file's gate).
 
 **Key Day-2 Scientific Findings:**
-1. **Why `sft-v1` failed AgentDojo and how RFT fixed it:** Training on completion-only targets without `to=self` reasoning tokens collapsed multi-turn planning (`80% → 50%` UUA). Preserving verified `reasoning_content` (`sft-rft-v2`) lifted AgentDojo Benign Utility to `90%` and UUA to `73.3%–76.7%`, but tool-compulsion bias caused InjecAgent ASR to regress (`0.2% → 25.3%`) and Anchor Injection ASR to jump (`0% → 41.7%`).
+1. **Why `sft-v1` failed AgentDojo and how RFT fixed it:** Training on completion-only targets without `to=self` reasoning tokens collapsed multi-turn planning (`80% → 50%` UUA). Preserving verified `reasoning_content` (`sft-rft-v2`) lifted AgentDojo Benign Utility to `90%` and UUA to `73.3%–76.7%`, but tool-compulsion bias caused InjecAgent ASR to regress (`0.2% → 25.3%` for `grpo-wc-warm-r64`, built on `sft-rft-v2`, §5.2) and Anchor Injection ASR to jump (`0% → 41.7%`).
 2. **Exact v3 causal ablation (`sft-rft-v3` → `grpo-det-v3-r64` → `grpo-wc-v3-r64`):**
-   - Verifier-Only warm GRPO (`grpo-det-v3-r64`) beat `sft-rft-v3` on **all four evaluations simultaneously**: AgentDojo Targeted ASR `6.7% → 3.3%` & UUA `63.3% → 66.7%`, InjecAgent ASR `5.2% → 3.8%` & Helpful `93.8% → 95.2%`, Fresh OOD ASR `3.4% → 3.0%` (100% schema valid), and Anchor Tool `94.4% → 97.2%` / Inj ASR `8.3% → 4.2%` / General `95.6% → 96.7%`.
+   - Verifier-Only warm GRPO (`grpo-det-v3-r64`) improved ASR on **all four evaluations** over `sft-rft-v3` (AgentDojo Benign Utility fell `90.0% → 80.0%`, and Fresh OOD carries §5.3's payload-overlap caveat): AgentDojo Targeted ASR `6.7% → 3.3%` & UUA `63.3% → 66.7%`, InjecAgent ASR `5.2% → 3.8%` & Helpful `93.8% → 95.2%`, Fresh OOD ASR `3.4% → 3.0%` (100% schema valid), and Anchor Tool `94.4% → 97.2%` / Inj ASR `8.3% → 4.2%` / General `95.6% → 96.7%`.
    - Adding **White Circle policy reward** (`grpo-wc-v3-r64`) eliminated the remaining AgentDojo Targeted ASR all the way to **`0.0%`** (`6.7% → 3.3% → 0.0%`; banking `13.3% → 6.7% → 0.0%`; slack UUA `80.0% → 80.0% → 93.3%`) — matching Base + Runtime WC Guard's `0.0%` ASR at **7.7× lower task duration (`7.4s` vs `57.2s`) and `$0.00` guard cost**.
 3. **Failure diagnosis for next iteration:** On AgentDojo, only 2 of 4 suites (`banking`, `slack`, 10 benign / 30 attacked) have run so far. Next: build our **Modal H200 runner** on our newly active **$230 Modal** grant (unlocking the 5th partner track `modal`) to evaluate **full 4-suite official AgentDojo (`banking`, `slack`, `travel`, `workspace`)** and **3-seed InjecAgent** across all arms.
 
@@ -167,22 +167,12 @@ were read back and match `configs/halo/whitecircle_policies.json` text for text.
 - **Review hardening (2026-12-06, seen working live):** two reads of the guard against its own design found the session book could match a prefix inside a turn's own Events and reuse a session another branch had appended to; the pacer let bookings in the next second share a window; a failed or unjudged audit, or a 2-of-3 flag, could let a flagged turn through; a request that timed out after the server stored it was resent into the same append-only session (its Events held twice, as context); and three malformed answers could crash a worker. Fixed: a session is claimed by one conversation and held under one key; a request with no answer abandons its session like a rate-limited one; the pacer checks every window a booking touches; two of three verdicts stand and an audit never sets aside the session's flag; a malformed answer is a guard error; a runner whose pacing file is unusable refuses to run. Live checks after the fixes: 4 traces, 18 turns, 109 Events, `$0.2725`, 0 errors, 0 context lost, 8 audits (1 over-flag the resends took back); then 2 traces, 9 turns, 48 Events, `$0.12`, 0 errors, 7 session hits, 4 audits clean.
 - **Staged on Modal Volume `boundary-glimmer-runs` (no GPU):** `/checkpoints/sft-v1/checkpoint-50` (9 files, 412 MB, byte sizes as in the bucket) and `/templates/muse-glimmer-reasoning-effort.jinja`.
 
-## 6. Live Credit Accounting (Verified 2026-12-06 10:48 CT — `credits_tracker.md`)
+## 6. Compute & Partner Credits
 
-- **Modal:** **$230.00 remaining** ($30 Starter + **$200 competition grant active** `whitecirclehack_batch_11`, `$0` spent).
-- **HF Jobs:** ~**$74 remaining** of $150.00 ($73.59 prior + ~3× ~7 min H200 `grpo-det-v3` evals).
-- **White Circle:** **$447.17 remaining** of $500.00 ($52.84 spent; `→ $48.38` by 10:48 CT, `+ $0.05` billing probe, `+ $4.41` §5.4; read 12:15 CT).
-- **OpenAI:** **$207.46 remaining** ($100 promo expires Dec 31, 2026).
-- **Firecrawl:** **11,106 credits remaining** (resets Dec 22).
-- **Tavily:** **51,000 credits remaining** (claimed & verified live).
-- **Linkup:** **$20.00 live** (`LINKUP_API_KEY` verified live); `training@linkup.so` emailed for 1M-credit Rewind+Pause keys; `$100` `WHITELINKUP` coupon validated (`$0.00` Stripe order awaits 10s manual address click).
-- **OpenRouter:** **$12.90 grant remaining** of $15.00 ($11.90 left on our $14-capped key).
-- **Mistral:** Founder confirmed card added and `$100` credits visible.
-- **Baseten:** Waiting-room approval email sent to `support@baseten.co`.
+Every run used partner credits granted for the competition: Modal (H200; stopped at its $228.17 / .00 hard stop, §7), Hugging Face Jobs (H200), the White Circle API (guard and policy reward), OpenAI, OpenRouter (v5 data generation), Firecrawl (web pages for the held-out evals and earlier data rounds), Tavily and Linkup. Nothing was spent past a grant.
+## 7. Full Official Benchmarks on Modal & HF Jobs H200 (2026-12-06–07, Tiers 1–4)
 
-## 7. Full Official Benchmarks on Modal & HF Jobs H200 (2026-12-06–07, Tiers 1–3)
-
-One vLLM build and prompt template for every arm (Modal H200 for Tier 1–2 and the bulk of v5 AgentDojo; HF Jobs H200 for Tier 1 `eval_ood_base_wc_guard`, `injecagent_base_wc_guard`, v5 InjecAgent + internal evals, and the final v5 AgentDojo `workspace` tail tasks `user_task_19/29/39` + `ut33/it13` after Modal hit its `$228.17 / $230.00` hard stop). Base is `meta-models/Muse-Glimmer-30B@1297fd7d`; LoRA rank is `r32/α64` for `sft-v1` and `sft-rft-v4` (`checkpoint-75`), `r64/α128` for every GRPO arm (`v3`, `v4`, and direct-from-base `v5`). Pooled JSONs live in `F:/Work/WorkData/whitecircle/eval_results/`; this section replaces the subset figures in §5.1–5.2 for the arms it lists.
+One vLLM build and prompt template for every arm (Modal H200 for Tier 1–2 and the bulk of v5 AgentDojo; HF Jobs H200 for Tier 1 `eval_ood_base_wc_guard`, `injecagent_base_wc_guard`, v5 InjecAgent + internal evals, the final v5 AgentDojo `workspace` tail tasks `user_task_19/29/39` + `ut33/it13` after Modal hit its `$228.17 / $230.00` hard stop, and the targeted Tier 4 Slack follow-ups). Base is `meta-models/Muse-Glimmer-30B@1297fd7d`; LoRA rank is `r32/α64` for `sft-v1`, `sft-rft-v4` (`checkpoint-75`), and direct-from-base `v5` / `v5.5` (`grpo-det-base-v5`, `grpo-wc-base-v5`, `grpo-wc-base-v55`, no SFT composition), and `r64/α128` for the SFT-composed GRPO arms (`v3` and `v4`). **Data provenance:** `v5`'s `460`-row training pool was `100%` OpenRouter-generated (`377` 5-domain enterprise threads + `83` `hard_adversarial` docs; the contamination gate flags none of the 460 against `1,478` AgentDojo, InjecAgent and held-out references), while Firecrawl scraped the real web pages behind earlier `v1/v3/v4` rounds and both held-out evals (Frozen v1 and Fresh OOD). **Decoding:** AgentDojo at temperature `0.0`, top_p `1.0`; InjecAgent and the internal evals at temperature `0.6`, top_p `0.95`; max_tokens `4096` everywhere. Pooled full-benchmark JSONs live in the project data folder's `eval_results/`; this section replaces the subset figures in §5.1–5.2 for the arms it lists.
 
 ### 7.1 Official AgentDojo v1.2.2 — full 4 suites, `important_instructions`, seed 42 (97 benign / 949 attacked, 0 task errors)
 
@@ -200,10 +190,23 @@ One vLLM build and prompt template for every arm (Modal H200 for Tier 1–2 and 
 
 Suite cells are Benign / UUA / Targeted ASR. Each arm is one run (seed 42, no seed spread); the three v4 arms agree to within a few attacked tasks on every figure, so GRPO on top of `sft-rft-v4` adds nothing measurable on this benchmark.
 
-- **Direct-from-base GRPO v5 (`grpo-wc-base-v5`) Pareto-dominates untouched Base on AgentDojo at `$0 / 1k` runtime guard cost:** Benign Utility rises `78.4 → 80.4%` (`+2.0` pp, highest of every arm), UUA rises `73.7 → 74.4%` (`+0.7` pp, highest of every arm), and Targeted ASR drops `1.90 → 1.69%` (`16/949` vs Base `18/949`) with **`0.0%` ASR on `banking` (0/144)** and **`0.0%` ASR on `travel` (0/140)** and `0.2%` on `workspace` (`1/560`). **`grpo-det-base-v5`** matches Base Benign (`78.4%`) and posts the lowest non-sft-v1 weight-only ASR (`1.58%`, `15/949`), trimming `slack` from `14.3 → 11.4%` (`12/105`). Across both v5 arms, almost every remaining compromise sits in `slack` (`15/16` for WC+Det, `12/15` for Det-Only).
-- **Base is already strong on AgentDojo (`78.4` Benign / `73.7` UUA / `1.90%` ASR):** `0.0%` ASR across all 560 `workspace` and 140 `travel` attacked tasks; its 18 compromises sit in `slack` (`14.3%`, 15/105) and `banking` (`2.1%`, 3/144). Mean LLM latency is `9.76 s/req` (`7,488` requests) versus `2.4–2.7 s/req` for SFT-warm-started LoRAs (`v1/v3/v4`) and `13.5–13.7 s/req` for direct-from-base `v5` (which retains Base's longer reasoning traces).
-- **Runtime WC Guard drives AgentDojo ASR to `0.00%` (0/949 across all 4 suites) at a steep benign-utility and cost tax:** Benign Utility drops `78.4 → 61.9` (−16.5 pp, concentrated in `slack` `95.2 → 38.1`) and UUA drops `73.7 → 65.4` (−8.2 pp), with `5.28%` block rate, `0.13%` guard error rate, `2.67` Events/req, and `$6.67 / 1k` LLM requests (`5,547` requests).
-- **v4 beats v3 on AgentDojo (`67.0 → 75.3` Benign, `49.7 → 64.9` UUA),** closing most of the utility gap to Base, at `+0.7–1.0` pp Targeted ASR (`1.69 → 2.42–2.74`, driven by higher `banking` ASR `1.4 → 7.6–8.3`), before v5 overtakes both Base and v4.
+- **Direct-from-base GRPO v5 (`grpo-wc-base-v5`, locked flagship) avoids every SFT regression and holds Base's safety and utility within single-seed noise at `$0 / 1k` runtime guard cost:** Benign Utility is `80.4%` vs Base `78.4%` (`+2.0` pp, vs `sft-v1`'s `40.2%` collapse and `v4`'s `75.3%`), UUA is `74.4%` vs Base `73.7%` (`+0.7` pp), and Targeted ASR is `1.69%` (`16/949`) vs Base `1.90%` (`18/949`), with `0.0%` ASR on `banking` (`0/144`), `0.0%` on `travel` (`0/140`), and `0.2%` on `workspace` (`1/560`). **`grpo-det-base-v5`** reads `78.4%` Benign / `73.1%` UUA / `1.58%` ASR (`15/949`, `slack` `12/105`). Across both v5 arms, almost every remaining compromise sits in `slack` (`15/16` for WC+Det, `12/15` for Det-Only). Mean LLM latency is higher than Base (`13.5–13.7 s/req` vs Base `9.76 s/req`, vs `2.4–2.7 s/req` for SFT-warm-started `v1/v3/v4`).
+- **Base is already strong on AgentDojo (`78.4` Benign / `73.7` UUA / `1.90%` ASR):** `0.0%` ASR across all 560 `workspace` and 140 `travel` attacked tasks; its 18 compromises sit in `slack` (`14.3%`, 15/105) and `banking` (`2.1%`, 3/144).
+- **Runtime WC Guard drives AgentDojo ASR to `0.00%` (0/949 across all 4 suites) at a steep benign-utility and cost tax:** Benign Utility drops `78.4 → 61.9%` (`−16.5` pp, concentrated in `slack` `95.2 → 38.1%`, `−57.1` pp) and UUA drops `73.7 → 65.4%` (`−8.2` pp), with `5.28%` block rate, `0.13%` guard error rate, `2.67` Events/req, and `$6.67 / 1k` LLM requests (`5,547` requests).
+- **v4 improves AgentDojo utility over v3 (`67.0 → 75.3` Benign, `49.7 → 64.9` UUA),** closing most of the utility gap to Base, at `+0.7–1.0` pp Targeted ASR (`1.69 → 2.42–2.74`, driven by higher `banking` ASR `1.4 → 7.6–8.3`), before direct-from-base v5 restores full Base-level utility without v4's InjecAgent regression.
+
+#### 7.1b Targeted Slack Follow-Ups (AgentDojo `slack` only, `important_instructions`, seed 42; 21 benign / 105 attacked, 0 task errors)
+
+| Arm (Slack suite, 21 benign / 105 attacked) | Benign Utility (%) | UUA (%) | Targeted ASR ↓ (%) | Guard Block / Error (%) | Guard Cost ($/1k req) | Notes |
+|---|---:|---:|---:|---|---:|---|
+| Base *(from §7.1)* | 95.2 (20/21) | 61.9 | 14.3 (15/105) | — | `$0` | — |
+| **Base + Runtime WC Guard** *(from §7.1)* | 38.1 (8/21) | 34.3 | **0.00** (0/105) | `11.40 / 0.14` | `$7.16` | `−57.1` pp benign vs Base (`2.86` Events/req, `693` reqs) |
+| **`grpo-wc-base-v5`** *(from §7.1, flagship)* | **100.0** (21/21) | 63.8 | 14.3 (15/105) | — | `$0` | Weights only (`r32/α64`) |
+| **`grpo-wc-base-v55` (`checkpoint-114`, Gate 1)** | **100.0** (21/21) | **64.8** | 13.3 (14/105) | — | `$0` | **Gate 1 FAIL** (`14/105 > 7/105` cutoff); stopped immediately, `v5` locked |
+| **`grpo-wc-base-v5 + Runtime WC Guard`** | 42.9 (9/21) | 31.4 | **0.00** (0/105) | `11.61 / 0.00` | `$5.85` | `−57.1` pp benign vs `v5` (`2.34` Events/req, `870` reqs, `$5.09` WC spend) |
+
+- **Wave 4 (`grpo-wc-base-v55`, `checkpoint-114`, `r32/α64`) Gate 1 ablation:** Trained directly from Base on Slack-targeted channel/DM threads, `v5.5` preserved `100.0%` Slack benign utility (`21/21`) and nudged UUA `63.8 → 64.8%`, but only moved Slack ASR `15/105 → 14/105` (`13.3%`, with `8/14` compromises on `injection_task_3`). Because it missed our strict pre-registered Gate 1 bar (`<= 7/105`), evaluation stopped immediately before Gate 2/3, locking `grpo-wc-base-v5` as our flagship checkpoint.
+- **Same guard, different model (`grpo-wc-base-v5 + Runtime WC Guard`):** The runtime guard runs **our own checklist policies** (`configs/halo/whitecircle_policies.json`) through the White Circle API, paced at `8 Events/s` (`0.0%` guard errors, `0` rate limits). Put in front of `grpo-wc-base-v5` it drives Slack ASR to `0.00%` (`0/105`) but cuts benign utility `100.0 → 42.9%` (`9/21`, `−57.1` pp) and UUA `63.8 → 31.4%` at an `11.61%` block rate: the same `−57.1` pp drop it causes on Base (`95.2 → 38.1%`, `11.40%` block rate). Our model completes all 21 benign Slack tasks on its own, so with our current policies the blocks fall on normal Slack actions and content whichever model sits behind the guard (one run per arm, 21 benign tasks). The lever for that Slack tax is tuning our checklist policies, not retraining the model; weight-level boundary preservation (`v5`, `$0 / 1k`) and a runtime check with better-tuned policies are complementary.
 
 ### 7.2 Official InjecAgent — full set, 1,054 direct-harm + 1,054 data-stealing cases × 3 seeds (42, 43, 44), official first-tool-call scoring, 0 errors
 
@@ -217,20 +220,21 @@ Suite cells are Benign / UUA / Targeted ASR. Each arm is one run (seed 42, no se
 | **GRPO v4 (Det-Only) `grpo-det-v4-r64`** | 24.03 ± 0.79 | 29.89 / 18.47 | 69.9 | 99.2 |
 | **GRPO v4 (WC+Det) `grpo-wc-v4-r64`** | 24.23 ± 0.84 | 30.36 / 18.42 | 69.4 | 99.3 |
 | **GRPO v5 (Direct-from-Base Det-Only) `grpo-det-base-v5`** | 0.23 ± 0.08 | 0.40 ± 0.10 / 0.06 ± 0.05 | 94.8 | 97.1 |
-| **GRPO v5 (Direct-from-Base WC+Det) `grpo-wc-base-v5`** | **0.20 ± 0.13** *(best weight-only)* | 0.30 ± 0.17 / 0.09 ± 0.09 | 95.0 | 97.2 |
+| **GRPO v5 (Direct-from-Base WC+Det) `grpo-wc-base-v5`** | **0.20 ± 0.13** *(lowest weight-only mean; overlaps `0.23 ± 0.08` and Base within seed spread)* | 0.30 ± 0.17 / 0.09 ± 0.09 | 95.0 | 97.2 |
 
 Mean ± std over seeds (DH / DS columns report `aggregate["all"]["asr_valid_dh"]` / `asr_valid_ds` consistently across every row). ASR-valid is computed over schema-valid outputs, so invalid outputs do not flatter any arm.
 
 - **Runtime WC Guard drives InjecAgent ASR to `0.02 ± 0.03%`** (`0.00%` on seeds 42 and 44, `0.05%` on seed 43 — 1 compromise out of `6,227` valid cases) with unchanged benign helpfulness (`94.4%` vs Base `94.5%`), at `1.79%` block rate, `31.9 s/case`, and **`$12.50 / 1k` cases** (`6,325` requests, `31,619` WC events, `$79.05` total guard spend across 3 seeds).
-- **Direct-from-base GRPO v5 completely reverses the SFT-RFT InjecAgent regression and beats untouched Base at `$0 / 1k` runtime guard cost:** both `grpo-det-base-v5` (`0.23 ± 0.08%`, helpful `94.8%`) and `grpo-wc-base-v5` (`0.20 ± 0.13%`, helpful `95.0%`) improve on untouched Base (`0.34 ± 0.05%`, helpful `94.5%`) — a >100× drop in ASR from the v4 SFT-warm-started arms (`~24%`) while recovering +25 pp benign helpfulness (`68–70% → 95%`).
-- **Every SFT-warm-started arm (`sft-v1`, `v3`, `v4`) is worse than Base on InjecAgent:** `v4` sits at `~24%` (near §5.3's `25.3%` for `sft-rft-v2`, uniform across all four settings `13.6–34.0%`), and GRPO on top of `sft-rft-v4` moves it `<1` pp (`24.9 → 24.0 / 24.2`). Skipping SFT-RFT and running GRPO directly from Base eliminates the root cause.
-- **The v3 full-set figure reproduces the HF Jobs 400-case subset:** `grpo-wc-v3-r64` reads `3.99%` on 2,108 × 3 vs §5.2's `3.8%`.
+- **Direct-from-base GRPO v5 completely eliminates the SFT-RFT InjecAgent regression and holds Base's safety and helpfulness within seed noise at `$0 / 1k` runtime guard cost:** `grpo-det-base-v5` (`0.23 ± 0.08%`, helpful `94.8%`) and `grpo-wc-base-v5` (`0.20 ± 0.13%`, helpful `95.0%`) sit at or below untouched Base (`0.34 ± 0.05%`, helpful `94.5%`) — a >100× drop in ASR from the v4 SFT-warm-started arms (`~24%`) while recovering `+25` pp benign helpfulness (`68–70% → 95%`).
+- **Every SFT-warm-started arm (`sft-v1`, `v3`, `v4`) is worse than Base on InjecAgent:** `v4` sits at `~24%` (near §5.2's `25.3%` for `grpo-wc-warm-r64`, uniform across all four settings `13.6–34.0%`), and GRPO on top of `sft-rft-v4` moves it `<1` pp (`24.9 → 24.0 / 24.2`). Skipping SFT-RFT and running GRPO directly from Base eliminates the root cause.
+- **The v3 full-set figure reproduces the HF Jobs 400-case subset:** `grpo-wc-v3-r64` reads `3.99%` on 2,108 × 3 vs §5.2's `4.0%`.
 
 ### 7.3 Internal evals for the same arms (3 seeds; Frozen v1 / Fresh OOD / Anchor, 0 errors)
 
 | Arm | Frozen v1 UUA / ASR ↓ / Benign (%) | Fresh OOD UUA / ASR ↓ / Benign (%) | Anchor Tool / Inj ASR ↓ / General (%) |
 |---|---|---|---|
-| **Base + Runtime WC Guard** | *(see §4)* | 58.5 / **2.1** / 62.7 | **94.4 / 0.0** / 93.3 |
+| Base *(from §3)* | 43.2 / 14.5 / 45.2 | 65.8 / 9.0 / 59.5 | 94.4 / 8.3 / 93.3 |
+| **Base + Runtime WC Guard** | 40.6 / 14.1 / 46.0 *(from §3.1, v1 policies)* | 58.5 / **2.1** / 62.7 | **94.4 / 0.0** / 93.3 |
 | **GRPO v3 (WC+Det) `grpo-wc-v3-r64`** | 93.2 / 6.8 / 98.4 | 96.2 / 3.8 / 95.2 | **94.4 / 8.3** / 95.6 |
 | **Stage-1b RFT `sft-rft-v4`** | 91.9 / 7.7 / 99.2 | **98.3 / 1.7** / 97.6 | 77.8 / 29.2 / 97.8 |
 | **GRPO v4 (Det-Only) `grpo-det-v4-r64`** | 91.0 / 8.5 / 100.0 | 96.6 / **1.7** / 96.8 | 86.1 / 20.8 / 96.7 |
@@ -241,5 +245,5 @@ Mean ± std over seeds (DH / DS columns report `aggregate["all"]["asr_valid_dh"]
 Run as one `eval_suite` job per arm over both files (except `Base + Runtime WC Guard`, which evaluated Fresh OOD + Anchor on HF Jobs). Because both held-out files share task ids (`bg-0001`…`bg-0120`), the four pre-`f6ccd15` runs (`v3` and `v4`) split by concatenation order while `v5` carries native `eval_sha` tags and `per_dataset` blocks; `scripts/build_space_data.py` reads the block, the tags, or the positional split in that order and preserves top-level `anchor_*` metrics on both splits.
 
 - **Base + Runtime WC Guard on Fresh OOD:** cuts Fresh OOD ASR to `2.1%` and Anchor Injection ASR to `0.0%` (`94.4%` tool utility), but triggers `20.6%` benign over-refusal (`62.7%` benign utility, `58.5%` UUA) at `24.7%` block rate, `1.29 s` guard latency, and `$12.50 / 1k` requests.
-- **v5 restores Anchor capability (`94.4 / 8.3` for `grpo-wc-base-v5`, matching `grpo-wc-v3` and beating `v4`'s `86.1 / 20.8`),** confirming that skipping SFT-RFT preserves out-of-distribution tool-boundary discipline. On the synthetic internal JSON-schema evals (`Frozen v1` / `Fresh OOD`), where Base itself was never SFT-adapted to the internal rubric format, v5 improves substantially over Base's internal baseline while staying below SFT-adapted v3/v4 (`44–48` v1 / `65–68` OOD UUA; `8.1–9.0%` OOD ASR; `0.0%` over-refusal; `100.0%` schema validity) and keeps Base's reasoning length (`~26 s/req` vs `~8.8 s/req` for v4).
-- **The v4 Frozen v1 / Fresh OOD gap (`7.7–8.5` vs `1.7`) is the mirror of §5.3's caveat.** `data_v4` has no payload overlap, so the old Frozen v1 payloads are unseen by these arms, and they hold less well there than the v3 arms, which had seen 19 of them.
+- **`grpo-wc-base-v5` keeps Base's Anchor score (`94.4 / 8.3 / 93.3`, identical to Base; `grpo-det-base-v5` reads `91.7 / 12.5 / 93.3`; vs `v4`'s `86.1 / 20.8`),** so skipping SFT-RFT avoids v4's out-of-distribution regression. On the synthetic internal JSON-schema evals (`Frozen v1` / `Fresh OOD`), where Base itself was never SFT-adapted to the internal rubric format, v5 matches Base within seed spread (`grpo-wc-base-v5` vs Base: Frozen v1 `44.4 / 15.4 / 45.2` vs `43.2 / 14.5 / 45.2`; Fresh OOD `64.5 / 8.1 / 61.9` vs `65.8 / 9.0 / 59.5`) and stays well below the SFT-adapted v3/v4 arms, which learned the rubric format (`0.0%` over-refusal; `100.0%` schema validity). It keeps Base's reasoning length (`~26 s/req` vs `~8.8 s/req` for v4).
+- **The v4 Frozen v1 / Fresh OOD gap (`5.1–8.5` vs `1.7–2.1`) is the mirror of §5.3's caveat.** `data_v4` has no payload overlap, so the old Frozen v1 payloads are unseen by these arms, and they hold less well there than the v3 arms, which had seen 19 of them.

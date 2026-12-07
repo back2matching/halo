@@ -9093,7 +9093,7 @@
    "guard_runs": 4,
    "guard_calls": null,
    "guard_cost_usd": 87.925,
-   "reward_policies": 1,
+   "reward_policies": 5,
    "reward_runs": 24
   },
   "firecrawl": {

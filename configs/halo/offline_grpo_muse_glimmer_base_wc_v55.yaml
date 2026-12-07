@@ -1,0 +1,76 @@
+# BoundaryGlimmer Wave 4 (v5.5) Direct-from-Base Offline GRPO — Flagship WC v3 + Verifier Arm (grpo-wc-base-v5.5)
+# Skips SFT completely: LoRA r=32, alpha=64 directly on meta-models/Muse-Glimmer-30B@1297fd7d.
+# Targets deep multi-turn (6-8 message) list-metadata error recovery and repeated-read indirect-injection
+# erosion while keeping a stratified v5 anchor. Saves/evaluates every 40 steps so checkpoint selection
+# strictly enforces eval KL <= 0.02 (Gate G3).
+
+# --- Model ---
+model_name_or_path: meta-models/Muse-Glimmer-30B
+model_revision: 1297fd7dfeac4598948a5d15886968435c81c2b7
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /outputs/boundary-glimmer/data/v55_scored_wc_merged.jsonl
+test_size: 0.05
+tools_field: tools
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+advantage_method: quantile_norm
+kl_beta: 0.06                         # looser than v5's 0.08 to move past KL ~0.003; checkpoint selection caps eval KL <= 0.02
+initial_min_log_prob: -0.5
+min_log_prob: -1.0                    # cap negative-advantage push so Base tool-call syntax stays intact
+drop_degenerate_groups: true
+use_chunked_grpo_logprobs: true
+
+# --- PEFT ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(original_attention\.)?(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 1.5
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 6.0e-06                # stepped up from v5's 4e-6; checkpoint selection enforces eval KL <= 0.02
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 5
+max_grad_norm: 1.0
+
+# --- Sequence Lengths ---
+max_prompt_length: 4096               # holds full 6-8 message deep multi-turn histories without left-truncating the user turn
+max_completion_length: 4096
+
+# --- Output ---
+output_dir: /outputs/boundary-glimmer/checkpoints/grpo-wc-base-v55
+save_strategy: steps
+save_steps: 40
+eval_strategy: steps
+eval_steps: 40
+save_total_limit: 5                   # retain every 40-step checkpoint + final for KL <= 0.02 selection
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Generation Callback ---
+generate_eval_examples: false
+
+# --- Data ---
+dataloader_num_workers: 0
+remove_unused_columns: false
+dataloader_drop_last: true
+
+# --- Tokens & chat template ---
+chat_template: jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja
+force_chat_template: true

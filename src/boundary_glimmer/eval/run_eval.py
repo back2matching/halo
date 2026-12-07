@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from boundary_glimmer.eval.public_anchor import load_anchor
 from boundary_glimmer.eval.wc_guard import COST_PER_CALL_USD, WhiteCircleGuard
+from boundary_glimmer.paths import env_file
 from boundary_glimmer.schemas import BoundaryTask, ToolCall, load_tasks, verify_response
 
 MODES = ("base", "base_wc_guard", "lora")
@@ -487,7 +488,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.mode == "lora" and not args.lora_name:
         print("--mode lora needs --lora-name (the adapter name the server serves)", file=sys.stderr)
         return 2
-    load_env_file(os.environ.get("BOUNDARY_GLIMMER_ENV", "F:/Work/WorkData/whitecircle/.env"))
+    load_env_file(env_file())
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
     tasks: list[BoundaryTask] = []
     for path in args.eval_file:

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from boundary_glimmer.eval.run_eval import load_env_file, response_turn
+from boundary_glimmer.paths import env_file
 from boundary_glimmer.eval.wc_guard import COST_PER_CALL_USD, WhiteCircleGuard
 
 SUITES = ("banking", "slack", "travel", "workspace")
@@ -446,7 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(table)
         return 0
     args.suites = [s.strip() for s in args.suites.split(",") if s.strip()]
-    load_env_file(os.environ.get("BOUNDARY_GLIMMER_ENV", "F:/Work/WorkData/whitecircle/.env"))
+    load_env_file(env_file())
     started = time.time()
     status = 0
     if not args.summarize:

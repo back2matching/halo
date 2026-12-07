@@ -18,7 +18,7 @@ A job input (``--adapter``, ``--data``, a merged ``--model``) is one of:
 * a local path on this PC: uploaded to ``boundary-glimmer/<category>/<name>``.
 
 Modal reads ``MODAL_TOKEN_ID`` / ``MODAL_TOKEN_SECRET`` from the environment, loaded here from
-``F:/Work/WorkData/whitecircle/.env``; ``~/.modal.toml`` is never relied on. Secret values are not
+``boundary_glimmer.paths.ENV_FILE``; ``~/.modal.toml`` is never relied on. Secret values are not
 printed. ``--dry-run`` of every script validates and prints its plan without the network, the Modal
 client or any spend, so this module imports nothing from Modal at load time.
 """
@@ -50,8 +50,8 @@ sys.path.insert(0, str(REPO / "scripts" / "hf_jobs"))
 import hf_jobs_common as hf  # noqa: E402  the verified HF Jobs plumbing: bucket gate, YAML rewrite, Halo checkout
 import launch_injecagent  # noqa: E402  the verified vLLM serve line and Hub-revision rule
 
-ENV_FILE = Path(os.environ.get("BOUNDARY_GLIMMER_ENV", "F:/Work/WorkData/whitecircle/.env"))
-VENV = Path("F:/Work/WorkData/whitecircle/.venv/Scripts")
+WORKDATA, ENV_FILE = hf.WORKDATA, hf.ENV_FILE  # boundary_glimmer.paths: BOUNDARY_GLIMMER_HOME / _ENV, else the pointer file
+VENV = WORKDATA / ".venv" / ("Scripts" if os.name == "nt" else "bin")
 VOLUME_NAME = "boundary-glimmer-runs"
 MOUNT = "/mnt/halo"
 PROJECT = hf.PROJECT  # "boundary-glimmer": every path this project writes sits under it
@@ -77,7 +77,7 @@ LORA_NAME = "boundary-glimmer"
 PORT = 8000
 MAX_LORA_RANK = 64  # serves our composed rank-64 grpo-*-r64 adapters (and any lower rank)
 WC_RPS_CEILING = 8.0  # White Circle allows 10 req/s per key; 8 leaves room for other clients
-DEFAULT_OUT_ROOT = Path("F:/Work/WorkData/whitecircle/eval_results")
+DEFAULT_OUT_ROOT = WORKDATA / "eval_results"
 
 
 # --------------------------------------------------------------------------------------------
@@ -138,15 +138,15 @@ def load_modal():
         import modal
     except ImportError:
         raise SystemExit(f"the modal client is not installed for {sys.executable}; run with "
-                         f"{VENV / 'python.exe'} (modal 1.7.0) or `pip install modal`") from None
+                         f"{VENV / ('python.exe' if os.name == 'nt' else 'python')} (modal 1.7.0) or `pip install modal`") from None
     return modal
 
 
 def find_modal() -> str:
-    for candidate in (shutil.which("modal"), str(VENV / "modal.exe")):
+    for candidate in (shutil.which("modal"), str(VENV / ("modal.exe" if os.name == "nt" else "modal"))):
         if candidate and Path(candidate).exists():
             return candidate
-    raise SystemExit(f"the `modal` CLI is not installed (expected {VENV / 'modal.exe'})")
+    raise SystemExit(f"the `modal` CLI is not installed (expected {VENV / ('modal.exe' if os.name == 'nt' else 'modal')})")
 
 
 def quote(command: Sequence[object]) -> str:

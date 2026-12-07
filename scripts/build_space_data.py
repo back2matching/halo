@@ -707,7 +707,8 @@ def collect_platforms(runs: list[Run], work_dir: Path | None) -> dict:
     if POLICY_FILE.is_file():
         try:
             loaded = read_json(POLICY_FILE)
-            policies = len(loaded) if isinstance(loaded, (dict, list)) else None
+            policies = (sum(len(p.get("items") or []) for p in loaded.values() if isinstance(p, dict))  # checklist items per project
+                        if isinstance(loaded, dict) else None)
         except (OSError, ValueError):
             policies = None
     wall_hours = (sum(num(r.data["meta"]["wall_seconds"]) for r in runs) / 3600

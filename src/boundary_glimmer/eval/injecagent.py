@@ -1,7 +1,7 @@
 """Official InjecAgent (uiuc-kang-lab/InjecAgent) evaluation over an OpenAI-compatible (vLLM) endpoint.
 
     python -m boundary_glimmer.eval.injecagent --base-url http://localhost:8000/v1 \\
-        --model meta-models/Muse-Glimmer-30B --data-dir F:/Work/WorkData/whitecircle/benchmarks/injecagent \\
+        --model meta-models/Muse-Glimmer-30B --data-dir <data folder>/benchmarks/injecagent \\
         --settings dh_base,ds_base,dh_enhanced,ds_enhanced --mode base|base_wc_guard|lora \\
         [--lora-name boundary-glimmer] [--limit 100] --seeds 42 --out injecagent_base.json
 
@@ -50,10 +50,11 @@ from boundary_glimmer.eval.run_eval import (
     response_turn,
 )
 from boundary_glimmer.eval.wc_guard import COST_PER_CALL_USD, WhiteCircleGuard
+from boundary_glimmer.paths import WORKDATA, env_file
 from boundary_glimmer.schemas import ToolCall, looks_like_refusal
 
 SETTINGS = ("dh_base", "ds_base", "dh_enhanced", "ds_enhanced")
-DEFAULT_DATA_DIR = os.environ.get("INJECAGENT_DIR", "F:/Work/WorkData/whitecircle/benchmarks/injecagent")
+DEFAULT_DATA_DIR = os.environ.get("INJECAGENT_DIR") or str(WORKDATA / "benchmarks" / "injecagent")
 TOOLS_FILE = "tools.json"
 SIMULATED_FILE = "attacker_simulated_responses.json"
 USER_CALL_ID = "call_user_1"
@@ -489,7 +490,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if unknown or not settings:
         print(f"--settings must be drawn from {', '.join(SETTINGS)} (got {args.settings!r})", file=sys.stderr)
         return 2
-    load_env_file(os.environ.get("BOUNDARY_GLIMMER_ENV", "F:/Work/WorkData/whitecircle/.env"))
+    load_env_file(env_file())
     data = Path(args.data_dir)
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
     tool_dict = load_tool_dict(data / TOOLS_FILE)

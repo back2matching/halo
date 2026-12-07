@@ -30,7 +30,7 @@ import train_halo  # noqa: E402
 
 SCRIPTS = REPO / "scripts" / "modal_jobs"
 
-# A stand-in for F:/Work/WorkData/whitecircle: the same layout, built in a temp folder, so this file runs
+# A stand-in for the data folder (boundary_glimmer.paths): the same layout, built in a temp folder, so this file runs
 # on any machine (scripts/check.py runs it on the system Python, where no WorkData may exist).
 DATA = Path(tempfile.mkdtemp(prefix="bg-modal-tests-"))
 atexit.register(shutil.rmtree, DATA, ignore_errors=True)

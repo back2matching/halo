@@ -1,5 +1,5 @@
 """paths: the data folder comes from the env var, then the pointer file, then a cache folder, never from a
-path written into the code; and no tracked file outside the frozen eval/Modal code names this PC's folders."""
+path written into the code; and no tracked code file names this PC's folders."""
 
 from __future__ import annotations
 
@@ -16,8 +16,6 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from boundary_glimmer import paths  # noqa: E402
 
-# Owned by the eval and training members while their jobs run (Ops Wave 5 brief); they move to paths later.
-NOT_YET = ("scripts/modal_jobs/", "src/boundary_glimmer/eval/", "docs/", "tests/test_modal_jobs.py")
 LOCAL_PATH = re.compile(r"F:[/\\]+Work|C:[/\\]+Users[/\\]+PC", re.IGNORECASE)
 
 
@@ -60,7 +58,7 @@ class NoLocalPathsTest(unittest.TestCase):
             self.skipTest("not a Git checkout")
         hits = []
         for name in done.stdout.splitlines():
-            if name.startswith(NOT_YET) or not (ROOT / name).is_file():
+            if not (ROOT / name).is_file():
                 continue
             for number, line in enumerate((ROOT / name).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if LOCAL_PATH.search(line):

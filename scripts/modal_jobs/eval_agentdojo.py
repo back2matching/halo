@@ -20,7 +20,7 @@ EVERY guard process on EVERY container, rounded down, so the combined rate never
 Results are committed to the Volume before download: per-arm ``agentdojo_<arm>.json/.md``,
 ``agentdojo_comparison.md``, ``vllm_server.log`` and AgentDojo's own task logs
 (``logs/agentdojo_runs.tar.gz``), under ``--out-dir`` (default
-``F:/Work/WorkData/whitecircle/eval_results/<run>``).
+``<data folder>/eval_results/<run>``).
 
     python scripts/modal_jobs/eval_agentdojo.py --arms base,base_wc_guard,lora \\
         --adapter checkpoints/grpo-wc-v3-r64 --dry-run

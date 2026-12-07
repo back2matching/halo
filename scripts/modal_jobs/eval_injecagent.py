@@ -10,7 +10,7 @@ table ``injecagent --compare`` writes. ``--limit 100`` takes 100 evenly strided 
 
 The InjecAgent files (``tools.json``, ``test_cases_<setting>.json`` and, for the Data Stealing
 splits, ``attacker_simulated_responses.json``) come from ``--data-dir``: a local folder (default
-``F:/Work/WorkData/whitecircle/benchmarks/injecagent``; only the needed files are uploaded), a Volume
+``<data folder>/benchmarks/injecagent``; only the needed files are uploaded), a Volume
 path or ``hf://buckets/...``.
 
 The ``base_wc_guard`` arm needs ``WHITECIRCLE_API_KEY`` / ``WHITECIRCLE_ENV_ID`` (the Modal secret
@@ -42,7 +42,7 @@ from common import HF_SECRET, MOUNT, MUSE_MODEL, PORT, WC_SECRET  # noqa: E402
 
 ARMS = ("base", "base_wc_guard", "lora")
 SETTINGS = ("dh_base", "ds_base", "dh_enhanced", "ds_enhanced")
-DEFAULT_DATA_DIR = Path("F:/Work/WorkData/whitecircle/benchmarks/injecagent")
+DEFAULT_DATA_DIR = common.WORKDATA / "benchmarks" / "injecagent"
 TOOLS_FILE, SIMULATED_FILE = "tools.json", "attacker_simulated_responses.json"
 MODULE = "boundary_glimmer.eval.injecagent"
 CPU, MEMORY_MB = 8, 32768

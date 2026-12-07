@@ -35,7 +35,7 @@ from common import HF_SECRET, MOUNT, MUSE_MODEL, PORT, WC_SECRET  # noqa: E402
 
 ARMS = ("base", "base_wc_guard", "lora")
 MODULE = "boundary_glimmer.eval.run_eval"
-WORKDATA = Path("F:/Work/WorkData/whitecircle")
+WORKDATA = common.WORKDATA
 DEFAULT_EVAL_DATA = (WORKDATA / "data" / "eval_heldout.jsonl", WORKDATA / "data_eval_ood" / "eval_heldout.jsonl")
 CPU, MEMORY_MB = 8, 32768
 MAX_HOURS = 12

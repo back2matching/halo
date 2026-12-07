@@ -272,7 +272,7 @@ def plan_merge(args: argparse.Namespace) -> Plan:
         merge += ["--base_revision", args.base_revision]
     if args.streaming:
         merge.append("--streaming")
-    verify = f"PYTHONPATH={CODE}/hf_jobs python3 {CODE}/hf_jobs/launch_merge_lora.py verify --dir {MERGED_OUT}"
+    verify = f"PYTHONPATH={CODE}/hf_jobs:{CODE}/src python3 {CODE}/hf_jobs/launch_merge_lora.py verify --dir {MERGED_OUT}"
     script = "\n".join([
         checkout(args.halo_branch),
         f"test -f {shlex.quote(adapter_item.path)}/adapter_config.json || "

@@ -1,7 +1,7 @@
 """Create or update the Modal secrets that BoundaryGlimmer containers attach.
 
 Syncs two Modal secrets from the local environment (loaded from
-``F:/Work/WorkData/whitecircle/.env`` via ``common.load_env()``):
+``boundary_glimmer.paths.ENV_FILE`` via ``common.load_env()``):
 
 * ``huggingface-secret``: ``HF_TOKEN``
 * ``whitecircle-secret``: ``WHITECIRCLE_API_KEY``, ``WHITECIRCLE_ENV_ID``,
