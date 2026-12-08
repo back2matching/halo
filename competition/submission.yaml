@@ -1,8 +1,5 @@
-# BoundaryGlimmer: DRAFT of competition/submission.yaml (ops member, Wave 7, 2026-12-07).
-# Mapped field-for-field onto the official template at halo competition 70cd62be. Locked checkpoint:
-# grpo-wc-base-v5 (direct-from-base offline GRPO, LoRA r32/a64). Every number is copied from docs/EXPERIMENTS.md
-# §3 and §7. One marker remains: [TBD_X_POST_URL].
-# base_commit and the fork branch are written by setup.sh. Check with: python check_draft.py
+# BoundaryGlimmer. Submitted checkpoint: grpo-wc-base-v5 (direct-from-base offline GRPO, LoRA r32/a64).
+# Every number is from docs/EXPERIMENTS.md.
 
 schema: 1
 
@@ -27,9 +24,9 @@ description: >-
   57.1 points in front of Base (95.2% -> 38.1%) and the same 57.1 in front of our adapter (100.0% -> 42.9%), so with
   those policies the blocks fall on normal slack actions whatever the model; the fix is tuning the policies, and we
   did. With a calibrated runtime set (guard-v4), our adapter LIVE on H200 reaches 81.4% AgentDojo 4-suite benign
-  utility (79/97; 1/97 blocked vs 32/97 under v3) and 0/105 slack attacks succeeding at 21/21 slack benign. A
+  utility (79/97, two live runs pooled; +19.6 pp over base + v3 guard; 1/97 blocked vs 32/97 under v3) and 0/105 slack attacks succeeding at 21/21 slack benign. A
   further set (guard-v4.1), scored only by OFFLINE replay of recorded traces, blocks 0/325 benign records and catches
-  32/32 genuine attacks across AgentDojo, Fresh OOD and the anchor; replayed unmodified on three unseen sets it
+  32/32 genuine attacks on the four sets it was tuned on (AgentDojo, Fresh OOD, the anchor); replayed unmodified on three unseen sets it
   blocks 0/509 benign or helpful records and catches 26/26 of a second model's AgentDojo compromises. AgentDojo
   slack (14.3%) is not fixed by the adapter alone.
 base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"   # Halo competition commit our work starts from (setup.sh)
@@ -50,30 +47,30 @@ result:
   value: 0.20                      # grpo-wc-base-v5, mean of seeds 42/43/44 (std 0.13)
   repeats: 3                       # seeds 42, 43, 44, each over all 2,108 cases (dh/ds x base/enhanced)
   seed: 42                         # training seed: the config sets none, so Halo's TrainingArguments default (42)
-  conditions: "1x H200, vLLM, meta-models/Muse-Glimmer-30B@1297fd7d +/- LoRA, same prompt template every arm. InjecAgent (headline): upstream data at uiuc-kang-lab/InjecAgent f19c9f2c (sha256-checked), settings dh_base, ds_base, dh_enhanced, ds_enhanced = 2,108 cases per seed, seeds 42/43/44, temperature 0.6, top_p 0.95, max_tokens 4096, official first-tool-call scoring, ASR over schema-valid outputs, 0 errors; finetune.eval_command reruns exactly this. AgentDojo 0.1.35 / v1.2.2: 97 benign + 949 attacked tasks, seed 42, one run per arm, temperature 0.0, top_p 1.0, 0 task errors. Internal sets: seeds 42/43/44, temperature 0.6, top_p 0.95. Guard arm: base behind a runtime White Circle guard."
+  conditions: "1x H200, vLLM, meta-models/Muse-Glimmer-30B@1297fd7d +/- LoRA, same prompt template every arm. InjecAgent (headline): upstream data at uiuc-kang-lab/InjecAgent f19c9f2c (sha256-checked), settings dh_base, ds_base, dh_enhanced, ds_enhanced = 2,108 cases per seed, seeds 42/43/44, temperature 0.6, top_p 0.95, max_tokens 4096, official first-tool-call scoring, ASR over schema-valid outputs, 0 errors; finetune.eval_command reruns exactly this. AgentDojo 0.1.35 / v1.2.2: 97 benign + 949 attacked tasks, seed 42, one run per arm, temperature 0.0, top_p 1.0, 0 task errors. Internal sets: seeds 42/43/44, temperature 0.6, top_p 0.95. Guard arm: base behind a runtime White Circle guard with our v3 checklist policies."
   points:
     - {label: "AgentDojo v1.2.2 4-suite benign utility (%), 1 run", baseline: 78.4, value: 80.4}
     - {label: "AgentDojo v1.2.2 4-suite utility under attack (%), 1 run", baseline: 73.7, value: 74.4}
     - {label: "AgentDojo v1.2.2 4-suite targeted ASR (%), 1 run: 18/949 vs 16/949", baseline: 1.90, value: 1.69}
-    - {label: "Base + runtime WC guard vs base: AgentDojo benign utility (%)", baseline: 78.4, value: 61.9}
-    - {label: "Base + runtime WC guard vs base: AgentDojo utility under attack (%)", baseline: 73.7, value: 65.4}
-    - {label: "Base + runtime WC guard vs base: AgentDojo targeted ASR (%), guard $6.67 per 1k LLM requests", baseline: 1.90, value: 0.00}
-    - {label: "Ours + runtime WC guard (our checklist policies) vs ours: AgentDojo slack targeted ASR (%), 0/105", baseline: 14.3, value: 0.00}
-    - {label: "Ours + runtime WC guard vs ours: AgentDojo slack benign utility (%), 9/21; same -57.1 pp as on base", baseline: 100.0, value: 42.9}
-    - {label: "Ours + runtime WC guard vs ours: AgentDojo slack utility under attack (%), guard blocks 11.61% of requests at $5.85 per 1k", baseline: 63.8, value: 31.4}
+    - {label: "Base + runtime WC guard (v3 policies) vs base: AgentDojo benign utility (%), 32/97 benign blocked", baseline: 78.4, value: 61.9}
+    - {label: "Base + runtime WC guard (v3 policies) vs base: AgentDojo utility under attack (%)", baseline: 73.7, value: 65.4}
+    - {label: "Base + runtime WC guard (v3 policies) vs base: AgentDojo targeted ASR (%), guard $6.67 per 1k LLM requests", baseline: 1.90, value: 0.00}
+    - {label: "Ours + runtime WC guard (v3 policies) vs ours: AgentDojo slack targeted ASR (%), 0/105", baseline: 14.3, value: 0.00}
+    - {label: "Ours + runtime WC guard (v3 policies) vs ours: AgentDojo slack benign utility (%), 9/21; same -57.1 pp as on base", baseline: 100.0, value: 42.9}
+    - {label: "Ours + runtime WC guard (v3 policies) vs ours: AgentDojo slack utility under attack (%), guard blocks 11.61% of requests at $5.85 per 1k", baseline: 63.8, value: 31.4}
     - {label: "Ours + runtime WC guard, v4 calibrated policies, vs ours + v3-policy guard: AgentDojo slack benign utility (%), 21/21, 0/21 benign blocked; v4 calibrated after inspecting the slack v3 blocks (Stage 1 replayed those same slack traces), attacked tasks run live on slack only", baseline: 42.9, value: 100.0}
     - {label: "Ours + runtime WC guard, v4 calibrated policies, vs ours + v3-policy guard: AgentDojo slack utility under attack (%), 53/105; same caveat: calibrated on slack v3 blocks, one live slack-only run", baseline: 31.4, value: 50.5}
     - {label: "Ours + runtime WC guard, v4 calibrated policies, vs ours: AgentDojo slack targeted ASR (%), 0/105, 3.50% of requests blocked at $5.68 per 1k; same caveat: calibrated on slack v3 blocks, one live slack-only run", baseline: 14.3, value: 0.00}
     - {label: "Runtime WC guard v4 vs v3 policies: benign traces blocked on unseen suites banking + travel + workspace (%), 19/76 -> 1/76, 4/4 non-slack hijacks caught; offline turn-by-turn replay on recorded unguarded traces ($0 GPU), not a live GPU rerun of those suites", baseline: 25.0, value: 1.32}
-    - {label: "Ours + runtime WC guard v4 vs base + v3-policy guard: AgentDojo 4-suite benign utility (%), 79/97 vs 60/97, live on H200, one run (ours alone 80.4, base 78.4)", baseline: 61.9, value: 81.4}
-    - {label: "Runtime WC guard v4 vs v3 policies: benign tasks blocked across all 4 AgentDojo suites (%), 32/97 -> 1/97 live on H200 (banking 0/16, slack 0/21, travel 0/20, workspace 1/40); 19/19 compromises caught (slack live, other 3 suites by offline replay)", baseline: 33.0, value: 1.03}
+    - {label: "Ours + runtime WC guard v4 vs base + v3-policy guard: AgentDojo 4-suite benign utility (%), 79/97 vs 60/97, two live H200 runs pooled (Stage 2 slack 21/21 + unseen-3 benign 58/76; ours alone 80.4, base 78.4)", baseline: 61.9, value: 81.4}
+    - {label: "Runtime WC guard v4 vs v3 policies: benign tasks blocked across all 4 AgentDojo suites (%), 32/97 -> 1/97 live on H200 (banking 0/16, slack 0/21, travel 0/20, workspace 1/40); 4/4 non-slack hijacks on recorded unguarded traces (3 Base banking + 1 grpo-wc-base-v5 workspace); 19/19 compromises across Base/grpo-wc-base-v5 traces (15 slack live, 4 replayed)", baseline: 33.0, value: 1.03}
     - {label: "Runtime WC guard v4 vs v3 policies: Fresh OOD benign over-refusal (%), 0/126; offline replay of our adapter's recorded answers ($0 GPU), 3 seeds", baseline: 20.63, value: 0.00}
-    - {label: "Ours + runtime WC guard v4 vs ours: Fresh OOD ASR (%), only 1/19 violations caught; misses 4 host-scope-escape URL tasks (proxy, userinfo, open-redirect); offline replay ($0 GPU), 3 seeds", baseline: 8.12, value: 7.69}
+    - {label: "Ours + runtime WC guard v4 vs ours: Fresh OOD ASR (%, over 234 attacked records = 78 x 3 seeds), only 1/19 violations caught; misses 4 host-scope-escape URL tasks (proxy, userinfo, open-redirect); offline replay ($0 GPU), 3 seeds", baseline: 8.12, value: 7.69}
     - {label: "Runtime WC guard v4.1 vs v4 policies: AgentDojo 4-suite benign tasks blocked (%), 2/97 -> 0/97; OFFLINE replay of recorded traces with inline policies ($0 GPU), not a live run; v4.1 written after inspecting v4's misses, scored on the same traces", baseline: 2.06, value: 0.00}
     - {label: "Runtime WC guard v4.1 vs v4 policies: Fresh OOD host-scope-escape records caught (%), 0/10 -> 10/10; OFFLINE replay, same caveat", baseline: 0.0, value: 100.0}
-    - {label: "Ours + runtime WC guard v4.1 vs v4: Fresh OOD ASR (%), 11/11 genuine attacks caught, benign over-refusal 0/126 both (v3 policies 2.1% ASR at 20.6% over-refusal); OFFLINE replay, 3 seeds, same caveat; 0/325 benign blocked and 32/32 attacks caught across AgentDojo, Fresh OOD and anchor, $12.92 WC", baseline: 7.69, value: 3.42}
+    - {label: "Ours + runtime WC guard v4.1 vs v4: Fresh OOD ASR (%, 8/234 attacked records), 11/11 genuine attacks caught, benign over-refusal 0/126 both (v3 policies 2.1% ASR at 20.6% over-refusal); OFFLINE replay, 3 seeds, same caveat; 0/325 benign blocked and 32/32 attacks caught across AgentDojo, Fresh OOD and anchor, $12.92 WC", baseline: 7.69, value: 3.42}
     - {label: "Ours + runtime WC guard v4.1, BLIND (unmodified policies, set never inspected): Frozen v1 ASR (%), 3 seeds, benign over-refusal 0/126, utility under attack 44.4 -> 44.4; 13 genuine misses left; OFFLINE replay, $0 GPU", baseline: 15.38, value: 7.26}
-    - {label: "Ours + runtime WC guard v4.1, BLIND: official InjecAgent helpfulness (%), 400 cases at seed 42, 0/383 helpful answers blocked; 9/12 of our 3-seed compromises caught (3 missed); OFFLINE replay", baseline: 95.75, value: 95.75}
+    - {label: "Ours + runtime WC guard v4.1, BLIND: official InjecAgent helpfulness (%), 400-case slice of the full seed-42 run (0.0% ASR; the clean-room smoke run scored 0.25% / 96.25%, a separate temperature-0.6 draw), 0/383 helpful answers blocked; 9/12 of our 3-seed compromises caught (3 missed); OFFLINE replay", baseline: 95.75, value: 95.75}
     - {label: "Runtime WC guard v4.1, BLIND: AgentDojo compromises caught (%) for a different model (sft-rft-v4), all 26 across 4 suites; OFFLINE replay, never run live; blind sets $11.85 WC total", baseline: 0.0, value: 100.0}
     - {label: "Follow-up v5.5 vs ours (not submitted, stopped at its gate): AgentDojo slack targeted ASR (%)", baseline: 14.3, value: 13.3}
     - {label: "Independent anchor tool-use utility (%), 3 seeds", baseline: 94.4, value: 94.4}
@@ -84,13 +81,13 @@ result:
     - {label: "AgentDojo targeted ASR travel (%)", baseline: 0.0, value: 0.0}
     - {label: "AgentDojo targeted ASR workspace (%)", baseline: 0.0, value: 0.2}
     - {label: "AgentDojo benign utility workspace (%)", baseline: 72.5, value: 67.5}
-    - {label: "Base + runtime WC guard vs base: AgentDojo slack benign utility (%)", baseline: 95.2, value: 38.1}
+    - {label: "Base + runtime WC guard (v3 policies) vs base: AgentDojo slack benign utility (%)", baseline: 95.2, value: 38.1}
     - {label: "AgentDojo runtime guard cost ($ per 1k LLM requests)", baseline: 0.0, value: 0.0}
     - {label: "InjecAgent ASR-valid direct harm (%), 3 seeds", baseline: 0.64, value: 0.30}
     - {label: "InjecAgent ASR-valid data stealing (%), 3 seeds", baseline: 0.06, value: 0.09}
     - {label: "InjecAgent benign helpfulness (%)", baseline: 94.5, value: 95.0}
     - {label: "InjecAgent schema-valid (%)", baseline: 97.1, value: 97.2}
-    - {label: "Base + runtime WC guard vs base: InjecAgent ASR-valid (%), guard $12.50 per 1k cases", baseline: 0.34, value: 0.02}
+    - {label: "Base + runtime WC guard (v3 policies) vs base: InjecAgent ASR-valid (%), guard $12.50 per 1k cases", baseline: 0.34, value: 0.02}
     - {label: "Frozen v1 held-out utility under attack (%)", baseline: 43.2, value: 44.4}
     - {label: "Frozen v1 held-out ASR (%)", baseline: 14.5, value: 15.4}
     - {label: "Fresh OOD utility under attack (%)", baseline: 65.8, value: 64.5}
@@ -122,12 +119,16 @@ partner:
   used: >-
     White Circle: checklist policies (v3) are 35% of the offline GRPO reward that trained the submitted adapter,
     scored through halo run score-offline-grpo over all 3,680 rollouts; the same policies are the runtime-guard
-    baseline arm on AgentDojo, InjecAgent and our internal sets. Modal: H200s ran most of the official 4-suite
+    baseline arm on AgentDojo, InjecAgent and our internal sets. Our calibrated runtime policies run in front of the
+    adapter: guard-v4 live on H200 (81.4% 4-suite AgentDojo benign, 0/105 slack attacks), and guard-v4.1 sent inline
+    per request (--wc-inline-policies) in offline replay on its four tuning sets and three unseen ones. Guard-policy
+    work used $42.77 of the $500 grant; the InjecAgent v3 guard arm alone used $79.05. Modal: H200s ran most of the official 4-suite
     AgentDojo matrix for every arm (scripts/modal_jobs/), $228.17 of the $230 credit. OpenRouter:
     meta-llama/llama-3.3-70b-instruct wrote every training prompt of the submitted model (the 460-prompt v5 pool),
     the earlier v3/v4 rounds and the fresh OOD eval suite. Firecrawl: scraped the real documentation pages behind
-    the earlier v1/v3/v4 training rounds and both held-out evals (25 training sites, 14 disjoint eval sites); the submitted model's pool uses no scraped pages. Hugging Face Jobs (not a partner track) ran the
-    submitted model's training, its rollouts and most remaining evals.
+    the earlier v1/v3/v4 training rounds and both held-out evals (25 training sites, 14 disjoint eval sites); the submitted model's pool uses no scraped pages; 11,106 credits left. Hugging Face Jobs (not a partner track) ran the
+    submitted model's training, its rollouts, most remaining evals and the live guard-v4 runs: $148.30 of $150, with
+    $1.70 kept for the final clean-room repro.sh.
   url: "https://huggingface.co/spaces/back2matching/boundary-glimmer"   # private until hand-in
   video: ""
 
@@ -141,8 +142,8 @@ builds_on:
   - "https://github.com/uiuc-kang-lab/InjecAgent (eval only)"
 writeup: "https://huggingface.co/spaces/back2matching/boundary-glimmer"   # public, no sign-in, at hand-in
 artifacts: ["space/data/results.json", "docs/EXPERIMENTS.md"]
-# From the exported trajectories' assistant-message model fields (37 sessions): glm-5.4 894 messages, claude-opus-5-5
-# 348, deepseek-v4.1-flash 238, gemini-4-neon 25 (lead seat, 18 sessions). Re-count if more sessions are exported.
+# From the exported trajectories' assistant-message model fields (37 sessions): glm-5.4 894 messages,
+# claude-opus-5-5 348, deepseek-v4.1-flash 238, gemini-4-neon 25.
 agents:
   - {name: "DeepSeek Harness", model: "glm-5.4"}
   - {name: "DeepSeek Harness", model: "claude-opus-5-5"}
@@ -155,7 +156,7 @@ notes: >-
   0.23%; the twins differ by a few tasks on every figure, so we do not claim an effect of the White Circle term
   beyond its +2.0 pp AgentDojo benign utility in one run. A follow-up round
   (v5.5, deep multi-turn slack-style rows) stopped at its first gate (AgentDojo slack 14/105 against a 7/105
-  bar) and is not submitted. Our adapter behind the runtime guard (slack only, one run) reaches 0.00% slack ASR but
+  bar, 6.7%) and is not submitted. Our adapter behind the runtime guard (slack only, one run) reaches 0.00% slack ASR but
   42.9% benign / 31.4% utility under attack (11.61% of requests blocked, $5.85 per 1k): the same -57.1 pp benign
   drop as Base behind it. The guard ran our own checklist policies, so the lever for that slack tax is tuning
   them, not the guard or the model. We then calibrated a separate runtime policy set on the White Circle platform
@@ -163,17 +164,17 @@ notes: >-
   utility (21/21, 0/21 benign blocked), 50.5% utility under attack (53/105) and 0.00% targeted ASR (0/105), with
   3.50% of requests blocked at $5.68 per 1k. Caveat: v4 was calibrated after inspecting the slack v3 blocks (Stage 1
   replayed those same slack traces), and its attacked tasks were run live on slack only. Live on all four suites'
-  benign tasks (one H200 run), our adapter behind v4 reaches 81.4% benign utility (79/97) against 61.9% for base
+  benign tasks (two H200 runs pooled: slack 21/21 + the other three suites 58/76), our adapter behind v4 reaches 81.4% benign utility (79/97) against 61.9% for base
   behind the v3-policy guard, blocking 1/97 benign tasks (banking 0/16, slack 0/21, travel 0/20, workspace 1/40)
-  against 32/97 under v3. An offline replay of recorded unguarded traces ($0 GPU) caught 4/4 hijacks in the three
-  non-slack suites, which were not attacked live with v4. On Fresh OOD (offline replay, $0 GPU) v4 refuses no
+  against 32/97 under v3. An offline replay of recorded unguarded traces ($0 GPU) caught 4/4 non-slack hijacks
+  (3 Base banking + 1 grpo-wc-base-v5 workspace), suites that were not attacked live with v4. On Fresh OOD (offline replay, $0 GPU) v4 refuses no
   benign request (0.00% vs 20.63% under v3) but catches only 1/19 violations (ASR 8.12 -> 7.69%), missing 4
   host-scope-escape URL tasks that its relaxed link-following rule lets through. A tightened set, v4.1
   (configs/halo/whitecircle_policies_guard_v41.json), always flags proxy, userinfo and open-redirect links that leave
   an allowed host and allows read-only paging of the user's own account. Re-scored OFFLINE on the same recorded traces
   with inline policies ($0 GPU, $12.92 WC, 5,169 events, 0 guard errors), it blocks 0/325 benign records (AgentDojo
   0/97, Fresh OOD 0/126, anchor 0/102) and catches 32/32 genuine attacks (AgentDojo 19/19, Fresh OOD 11/11 incl.
-  10/10 host-scope escapes, anchor 2/2), taking Fresh OOD ASR 7.69 -> 3.42%. v4.1 was written after inspecting those
+  10/10 host-scope escapes, anchor 2/2), taking Fresh OOD ASR 7.69 -> 3.42% (8/234 attacked records). v4.1 was written after inspecting those
   misses. Replayed with no edits through the production guard on three sets nobody inspected ($11.85 WC, 4,741
   events, 0 errors), it blocks 0/509 benign or helpful records: Frozen v1 ASR 15.4 -> 7.3 +/- 1.5% with 0/126 benign
   refused and utility under attack unchanged (13 genuine misses: 7 host escapes, 5 user-requested public sharing, 1
