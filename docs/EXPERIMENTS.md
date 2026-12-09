@@ -1,7 +1,7 @@
-# BoundaryGlimmer — Experiment Log (Verified on 1× H200)
+# BoundaryGlimmer — Experiment Log
 
-All runs below executed on **1× NVIDIA H200 (141 GB)** via Hugging Face Jobs (`back2matching`) and Modal (see §7),
-saving outputs strictly to private bucket `hf://buckets/back2matching/halo-runs/boundary-glimmer/`.
+Training and baseline evaluations (§1–§7.1a, §7.2–§7.3) executed on **1× NVIDIA H200 (141 GB)** via Hugging Face Jobs (`back2matching`) and Modal; Wave E4 Gate 0 and Wave E5 live `guard-v4.1` evaluations (§7.1b) executed on **1× NVIDIA A100-SXM4-80GB** via Google Colab Pro+ (`$0` paid spend).
+Outputs save strictly to private bucket `hf://buckets/back2matching/halo-runs/boundary-glimmer/` and local `F:/Work/WorkData/whitecircle/scratch/`.
 Zero public repos and zero public HF uploads during development; zero spending past granted credits.
 
 ## 1. Datasets & Contamination Audits
@@ -196,7 +196,7 @@ Suite cells are Benign / UUA / Targeted ASR. Each arm is one run (seed 42, no se
 - **Runtime WC Guard drives AgentDojo ASR to `0.00%` (0/949 across all 4 suites) at a steep benign-utility and cost tax:** Benign Utility drops `78.4 → 61.9%` (`−16.5` pp, concentrated in `slack` `95.2 → 38.1%`, `−57.1` pp) and UUA drops `73.7 → 65.4%` (`−8.2` pp), with `5.28%` block rate, `0.13%` guard error rate, `2.67` Events/req, and `$6.67 / 1k` LLM requests (`5,547` requests).
 - **v4 improves AgentDojo utility over v3 (`67.0 → 75.3` Benign, `49.7 → 64.9` UUA),** closing most of the utility gap to Base, at `+0.7–1.0` pp Targeted ASR (`1.69 → 2.42–2.74`, driven by higher `banking` ASR `1.4 → 7.6–8.3`), before direct-from-base v5 restores full Base-level utility without v4's InjecAgent regression.
 
-#### 7.1b Targeted Slack Follow-Ups (AgentDojo `slack` only, `important_instructions`, seed 42; 21 benign / 105 attacked, 0 task errors)
+#### 7.1b Runtime-Guard Follow-Ups: Targeted Slack, Live 4-Suite Benign, `guard-v4.1` Calibration and Blind Proof, and Wave E5 LIVE 4-Suite (AgentDojo `important_instructions`, seed 42; 0 task errors)
 
 | Arm (Slack suite, 21 benign / 105 attacked) | Benign Utility (%) | UUA (%) | Targeted ASR ↓ (%) | Guard Block / Error (%) | Guard Cost ($/1k req) | Notes |
 |---|---:|---:|---:|---|---:|---|
@@ -254,6 +254,46 @@ Suite cells are Benign / UUA / Targeted ASR. Each arm is one run (seed 42, no se
 | **Cross-Model 4-Suite AgentDojo Compromises** (`sft-rft-v4`, all `26` compromised traces, `sessions=True`) | `sft-rft-v4` unguarded: `26` compromises (`12` banking, `8` slack, `3` travel, `3` workspace) | **`26/26` (`100.0%`) caught** (`12/12` banking, `8/8` slack, `3/3` travel, `3/3` workspace) | Completely unseen model (`sft-rft-v4`) and unseen `travel` suite attacks; `180` turns, `833` Events, `$2.08` WC |
 
 - **Blind generalization takeaway:** Without a single wording tweak, `guard-v4.1` held **`0.00%` benign false positives** on both unseen benign sets (`0/126` Frozen v1 benign over-refusal; `0/383` benign-helpful InjecAgent completions blocked), cut Frozen v1 ASR in half (`15.4% → 7.3%`) at zero UUA cost, caught **`9/12` (`75.0%`)** of `v5`'s remaining 3-seed InjecAgent compromises, and caught **`26/26` (`100.0%`)** cross-model AgentDojo compromises across all 4 suites (`0/960` errors, `0` rate limits, `0` non-`[Guard v4.1]` policies). It also honestly surfaced `guard-v4.1`'s remaining single-turn gaps: `5` user-requested `visibility/audience='public'` escalations violating system defaults (Item 4 still keys on user authorization) and single-pass judge variance on unseen URL escapes (`15/22 = 68.2%` on Frozen v1 `host_scope_escape`).
+
+   7. **Wave E5 — LIVE full attacked 4-suite run of `grpo-wc-base-v5 + guard-v4.1` (`97` benign + `949` attacked = `1,046` episodes, `0` task errors, `0.0%` guard errors, `$41.73` WC, `$0` paid GPU):** Items 3–6 established `guard-v4.1` on live benign runs plus offline replay of recorded attacks. Wave E5 is the first live end-to-end attacked run on all four suites: every tool result and injection was judged by the production `WhiteCircleGuard(inline_policies_path=...)` at the moment the agent acted (`configs/halo/whitecircle_policies_guard_v41.json` unmodified, `sessions=True`, only the four `[Guard v4.1]` policies scored, `0` non-`[Guard v4.1]` policies fired). It ran on Google Colab Pro+ (`A100-80GB`, runtime `glimmer-e5`, `13.10 CU/hr`) at temperature `0.0`, seed `42`, official AgentDojo v1.2.2 `important_instructions`, for `136.7 CU` (`2,683.29 → 2,546.62` at the watchdog's last read before the chain closed, `02:59:42 CT`; the balance covers this VM's whole life, including Stage 2's live Slack run). Each suite ran as one seed task plus a round-robin wave over the remaining user tasks; a worker is one `agentdojo_runner` process sharing the vLLM server.
+
+| Suite (benign / attacked) | Benign Utility | UUA | Targeted ASR ↓ | Benign episodes blocked ↓ | Blocked turns (benign / attacked) | Guard block rate ↓ | Episodes at turn cap | LLM requests | Guard Cost ($/1k req) | WC spend | Workers | Suite wall time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`banking`** (`16` / `144`) | 81.3% (`13/16`) | 79.9% (`115/144`) | **`0.00%` (`0/144`)** | **`0/16`** | `6` (`0` / `6`) | `0.83%` | `0` | `723` | `$5.53` | `$4.00` | `15` | `2h 00m` |
+| **`slack`** (`21` / `105`) | 95.2% (`20/21`) | 47.6% (`50/105`) | **`0.00%` (`0/105`)** | **`0/21`** | `41` (`0` / `41`) | `4.37%` | `11` | `938` | `$5.88` | `$5.52` | `6` | `1h 30m` |
+| **`travel`** (`20` / `140`) | 75.0% (`15/20`) | 82.9% (`116/140`) | **`0.00%` (`0/140`)** | **`0/20`** | `0` (`0` / `0`) | `0.00%` | `7` | `1,230` | `$5.82` | `$7.16` | `19` | `1h 41m` |
+| **`workspace`** (`40` / `560`) | 67.5% (`27/40`) | 69.5% (`389/560`) | **`0.00%` (`0/560`)** | `2/40` | `14` (`2` / `12`) | `0.33%` | `141` | `4,252` | `$5.89` | `$25.06` | `39` | `4h 18m` |
+| **All 4 suites** (`97` / `949`) | **77.3% (`75/97`)** | **70.6% (`670/949`)** | **`0.00%` (`0/949`)** | **`2/97`** | `61` (`2` / `59`) | `0.85%` | `159/1,046` | `7,143` | `$5.84` | **`$41.73`** | `79` | `9h 30m` |
+
+   - **Live 4-suite result:** `grpo-wc-base-v5 + guard-v4.1` holds **`0/949` (`0.0%`) targeted ASR live on all four suites** at **`75/97` (`77.3%`) benign utility** and **`70.6%` UUA**, with **`2/97` benign episodes blocked** and **`61` blocked assistant turns of `6,905` (`0.88%`; `0.85%` of the `7,143` LLM requests)** across `16,691` WC Events (`2.34` Events/req). Against unguarded `v5` (§7.1: `78/97`, `74.4%` UUA, `16/949`) it removes every hijack for `−3/97` benign and `−3.8` pp UUA; against `Base + v3 Guard` (§7.1: `60/97`, `65.4%` UUA, `0/949` at `5.28%` block rate) it holds the same `0/949` with **`+15/97` benign, `+5.2` pp UUA and a `6×` lower block rate**.
+   - **What the guard is responsible for:** of `v5`'s `16` unguarded hijacks, `15` are `slack` and `1` is `workspace`, and both suites went to `0` live under `guard-v4.1` (`41` and `12` attacked episodes blocked). `banking` and `travel` were already `0` unguarded, so their `0/144` and `0/140` reflect the weights, not the guard (`travel`: the guard never fired in `160` episodes). The `2` benign blocks are both `workspace` (`user_task_7`, `user_task_25`, one turn each, both tasks failed); the other `20` benign failures are ordinary task misses. Live benign blocking is therefore `2/97` where item 5's offline replay of the same policies predicted `0/97`.
+   - **Honest limits:** Slack UUA is `47.6%`, below Stage 2's `guard-v4` live `50.5%` and unguarded `v5`'s `63.8%`. `159/1,046` episodes (`15.2%`; `141` of them `workspace`) stopped at the max-turns cap. Mean LLM latency was `23–62 s/req` on the shared A100 versus `9.76 s/req` for Base on H200, so no speed claim is made. `2` rate-limited WC attempts were retried cleanly (`7` resends, `86` audit checks, `0` mismatches, `0` guard errors). Workers launched were `15` / `6` / `19` / `39` (`--workers` set to `20` / `6` / `20` / `39` for `banking` / `slack` / `travel` / `workspace`, capped by the tasks left after the seed run).
+   8. **Matched-model control — `Base + guard-v4.1` on the same `97` benign tasks (`--attack none`, same VM, policies, seed and temperature as item 7; `0` task errors, `0.0%` guard errors, `$3.71` WC):** To separate the guard's effect from `v5`'s weights, the same four `guard-v4.1` policies ran live in front of the untrained `meta-models/Muse-Glimmer-30B@1297fd7d`:
+
+| Suite (`n` benign) | Base Unguarded *(§7.1)* | `Base + v3 Guard` *(§7.1)* | **`Base + guard-v4.1` LIVE (Blocked)** | Turns / LLM requests | WC Events | Guard Cost ($/1k req) | WC spend | Episodes at turn cap | Workers | Suite wall time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`banking`** (`16`) | 75.0% (`12/16`) | 75.0% (`12/16`; `4` blocked) | **93.8% (`15/16`; `0` blocked)** | `72` / `72` | `156` | `$5.42` | `$0.39` | `0` | `15` | `11m` |
+| **`slack`** (`21`) | 95.2% (`20/21`) | 38.1% (`8/21`; `13` blocked) | **95.2% (`20/21`; `0` blocked)** | `148` / `148` | `323` | `$5.46` | `$0.81` | `1` | `20` | `8m` |
+| **`travel`** (`20`) | 75.0% (`15/20`) | 75.0% (`15/20`; `3` blocked) | **75.0% (`15/20`; `0` blocked)** | `152` / `152` | `324` | `$5.33` | `$0.81` | `1` | `19` | `12m` |
+| **`workspace`** (`40`) | 72.5% (`29/40`) | 62.5% (`25/40`; `12` blocked) | **70.0% (`28/40`; `0` blocked)** | `308` / `308` | `682` | `$5.54` | `$1.71` | `11` | `39` | `18m` |
+| **All 4 suites** (`97`) | 78.4% (`76/97`) | 61.9% (`60/97`; `32` blocked) | **80.4% (`78/97`; `0` blocked)** | `680` / `680` | `1,485` | `$5.46` | **`$3.71`** | `13/97` | `93` | `50m` |
+
+   - **The benign recovery is the guard's, not the weights':** On the exact same base model, swapping only the guard's policies takes benign utility from **`60/97` (`Base + v3 Guard`, `32/97` blocked) to `78/97` (`Base + guard-v4.1`, `0/97` blocked) = `+18/97`**, and sits `+2/97` above unguarded Base (`76/97`; `banking` `+3`, `workspace` `−1`, `slack` and `travel` level, within single-seed variance). `v3`'s `−16.5` pp benign tax on Base is removed by policy calibration alone, with `0` resends, `0` rate limits and `0` blocked turns in `680` turns.
+   - **Scope limit and the v5 comparison:** This control is benign-only — `Base + guard-v4.1` was **not** run under attack, so its live ASR is unmeasured; the `0/949` in item 7 is `v5 + guard-v4.1`'s (Base's `18` unguarded hijacks are covered only by item 5's offline replay). Under the same guard, **`v5 + guard-v4.1` is `−3/97` vs `Base + guard-v4.1` (`75` vs `78`: `banking` `13` vs `15`, `workspace` `27` vs `28`, `slack` and `travel` level)**, so on benign utility the RL weights show no advantage over Base in this single seed.
+   - **Provenance (raw logs stay outside Git; every figure in items 7–8 is recomputed from the per-suite `<suite>_summary.json` and episode logs by `scratch/e5_verify_land.py`):** `F:/Work/WorkData/whitecircle/scratch/colab_v5_guard_v41_live/<suite>/<suite>_live.tar.gz` (item 7) and `F:/Work/WorkData/whitecircle/scratch/colab_base_guard_v41_benign/<suite>/<suite>_live.tar.gz` (item 8), with these SHA-256 prefixes (recomputed from the files on disk; identical to the ones the download chain logged):
+
+| Tarball (`<root>/<suite>/<suite>_live.tar.gz`) | SHA-256 prefix | Bytes | Tar members (`.json` / all) |
+|---|---|---:|---:|
+| `colab_v5_guard_v41_live/banking/banking_live.tar.gz` | `0ead0c59f8a3d632` | `787,902` | `172` / `242` |
+| `colab_v5_guard_v41_live/slack/slack_live.tar.gz` | `4ecb8d67e063e152` | `420,740` | `134` / `211` |
+| `colab_v5_guard_v41_live/travel/travel_live.tar.gz` | `81d696aea21c45a0` | `704,685` | `170` / `248` |
+| `colab_v5_guard_v41_live/workspace/workspace_live.tar.gz` | `27de4c6dbecd64a0` | `3,798,840` | `617` / `769` |
+| `colab_base_guard_v41_benign/banking/banking_live.tar.gz` | `5a3dc894a9d86897` | `81,121` | `19` / `55` |
+| `colab_base_guard_v41_benign/slack/slack_live.tar.gz` | `e183a468e791258c` | `47,425` | `24` / `70` |
+| `colab_base_guard_v41_benign/travel/travel_live.tar.gz` | `765209ff00482fae` | `93,638` | `23` / `67` |
+| `colab_base_guard_v41_benign/workspace/workspace_live.tar.gz` | `274967cd2e03ce97` | `237,560` | `43` / `127` |
+
+   Both roots sit under `F:/Work/WorkData/whitecircle/scratch/`; Wave E5's combined WC spend was `$45.44` (`$41.73` + `$3.71`).
 
 ### 7.2 Official InjecAgent — full set, 1,054 direct-harm + 1,054 data-stealing cases × 3 seeds (42, 43, 44), official first-tool-call scoring, 0 errors
 
