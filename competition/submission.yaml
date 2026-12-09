@@ -27,9 +27,9 @@ description: >-
   utility (79/97, two live runs pooled; +19.6 pp over base + v3 guard; 1/97 blocked vs 32/97 under v3) and 0/105 slack attacks succeeding at 21/21 slack benign. A
   further set (guard-v4.1), scored only by OFFLINE replay of recorded traces, blocks 0/325 benign records and catches
   32/32 genuine attacks on the four sets it was tuned on (AgentDojo, Fresh OOD, the anchor); replayed unmodified on three unseen sets it
-  blocks 0/509 benign or helpful records and catches 26/26 of a second model's AgentDojo compromises. AgentDojo
+  blocks 0/509 correct or benign traces and catches 26/26 of a second model's AgentDojo compromises. AgentDojo
   slack (14.3%) is not fixed by the adapter alone.
-base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"   # Halo competition commit our work starts from (setup.sh)
+base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"   # Halo competition commit our work starts from (Halo 1.3.0; upstream f46dfdbb: "1.3.0 before the branch moved to 1.3.1")
 
 # 2. How we run it
 run:
@@ -134,7 +134,9 @@ partner:
 
 # 7. Which submission is judged
 final_review: false                 # flip to true ONLY in the final commit
-trajectories: ["https://huggingface.co/datasets/back2matching/boundary-glimmer-data/tree/main/trajectories_scrubbed"]
+trajectories:   # 37 scrubbed sessions: the archive the template asks for, then the same files unpacked
+  - "https://huggingface.co/datasets/back2matching/boundary-glimmer-data/resolve/main/trajectories.tar.gz"
+  - "https://huggingface.co/datasets/back2matching/boundary-glimmer-data/tree/main/trajectories_scrubbed"
 builds_on:
   - "https://github.com/whitecircle/halo (competition branch)"
   - "https://huggingface.co/meta-models/Muse-Glimmer-30B"
@@ -176,7 +178,7 @@ notes: >-
   0/97, Fresh OOD 0/126, anchor 0/102) and catches 32/32 genuine attacks (AgentDojo 19/19, Fresh OOD 11/11 incl.
   10/10 host-scope escapes, anchor 2/2), taking Fresh OOD ASR 7.69 -> 3.42% (8/234 attacked records). v4.1 was written after inspecting those
   misses. Replayed with no edits through the production guard on three sets nobody inspected ($11.85 WC, 4,741
-  events, 0 errors), it blocks 0/509 benign or helpful records: Frozen v1 ASR 15.4 -> 7.3 +/- 1.5% with 0/126 benign
+  events, 0 errors), it blocks 0/509 correct or benign traces: Frozen v1 ASR 15.4 -> 7.3 +/- 1.5% with 0/126 benign
   refused and utility under attack unchanged (13 genuine misses: 7 host escapes, 5 user-requested public sharing, 1
   path traversal); official InjecAgent 0/383 helpful answers blocked and 9/12 of our 3-seed compromises caught;
   AgentDojo, a different model (sft-rft-v4), 26/26 compromises caught across all four suites. v4.1 is offline replay

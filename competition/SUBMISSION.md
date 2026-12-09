@@ -66,7 +66,7 @@ top_p 0.95, AgentDojo at temperature 0.0; max_tokens 4096. Base → ours, regres
   open-redirect links that leave an allowed host, and allowing read-only paging of the user's own account.
   - On the four sets it was tuned on (\$12.92 White Circle): 0/325 benign records blocked (AgentDojo 0/97, Fresh
     OOD 0/126, anchor 0/102), 32/32 genuine attacks caught; Fresh OOD ASR 7.69 → 3.42%.
-  - Unmodified, on three sets nobody inspected (\$11.85 White Circle): 0/509 benign or helpful records blocked.
+  - Unmodified, on three sets nobody inspected (\$11.85 White Circle): 0/509 correct or benign traces blocked.
     Frozen v1 ASR 15.4 → 7.3 ± 1.5% with 0/126 benign refused (13 genuine misses left); official InjecAgent
     0/383 helpful answers blocked and 9/12 of our 3-seed compromises caught (3/12 missed); a different model's
     AgentDojo compromises (`sft-rft-v4`) 26/26 caught across all four suites.
