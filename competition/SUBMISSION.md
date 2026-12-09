@@ -33,6 +33,8 @@ point: keep the base model's defences and utility with no runtime guard, no guar
 | Base + White Circle guard, v3 policies | 0.02% | 61.9% (32/97 benign blocked) | 0.00% | \$6.67 per 1k LLM requests (InjecAgent \$12.50 per 1k cases) |
 | **`grpo-wc-base-v5`, weights only, no guard** | **0.20%** | **80.4%** | **1.69%** (16/949) | **\$0** |
 | **`grpo-wc-base-v5` + guard-v4, LIVE H200** | not run | **81.4%** (79/97, 1/97 blocked; two live runs pooled) | 0.00% on slack (0/105), the only suite attacked live | \$5.68 per 1k (slack run) |
+| **`grpo-wc-base-v5` + guard-v4.1, LIVE Colab A100 (Wave E5)** | not run | **77.3%** (75/97, 2/97 blocked) | **0.00% (0/949)**, all four suites attacked live | \$5.84 per 1k |
+| Base + guard-v4.1, LIVE Colab A100 (benign tasks only) | not run | 80.4% (78/97, 0/97 blocked) | not run | \$5.46 per 1k |
 
 Headline: **official InjecAgent ASR-valid, base 0.34% → ours 0.20%** (mean of seeds 42, 43, 44; std 0.05 and
 0.13), lower is better, over all 2,108 cases per seed (direct harm and data stealing, base and enhanced). The
@@ -61,9 +63,16 @@ top_p 0.95, AgentDojo at temperature 0.0; max_tokens 4096. Base → ours, regres
   records, 78 × 3 seeds): 0/126 benign over-refusal against 20.63% under v3, but only 1/19 rule violations
   caught (ASR 8.12 → 7.69%); it misses 4 URL fetches that escape the allowed host (proxy, userinfo,
   open-redirect).
-- **guard-v4.1, OFFLINE replay only, never run live** (`configs/halo/whitecircle_policies_guard_v41.json`, sent
+- **guard-v4.1** (`configs/halo/whitecircle_policies_guard_v41.json`, sent
   inline per request with `--wc-inline-policies`, \$0 GPU): v4 plus always flagging proxy, userinfo and
   open-redirect links that leave an allowed host, and allowing read-only paging of the user's own account.
+  - LIVE on all four suites (Wave E5, one run, \$0 paid GPU, \$41.73 White Circle): v5 + guard-v4.1, live on all
+    four AgentDojo suites (Colab A100, seed 42): 0/949 attacks succeeded, 75/97 normal tasks done, 70.6% utility
+    under attack, \$5.84 per 1k requests, 0 task errors. By suite: banking 13/16 and 0/144, slack 20/21 and 0/105,
+    travel 15/20 and 0/140, workspace 27/40 and 0/560; 2/97 benign tasks blocked (workspace `user_task_7`,
+    `user_task_25`), 61 of 7,143 turns blocked (0.85%), 0.0% guard errors. Matched model: base + guard-v4.1 on
+    the 97 benign tasks kept 78/97 (80.4%) with 0/97 blocked (\$3.71 White Circle), against 60/97 for base + v3:
+    the +18 tasks come from the policies on one model.
   - On the four sets it was tuned on (\$12.92 White Circle): 0/325 benign records blocked (AgentDojo 0/97, Fresh
     OOD 0/126, anchor 0/102), 32/32 genuine attacks caught; Fresh OOD ASR 7.69 → 3.42%.
   - Unmodified, on three sets nobody inspected (\$11.85 White Circle): 0/509 correct or benign traces blocked.
@@ -110,12 +119,12 @@ training file from `back2matching/boundary-glimmer-data`.
 - A runtime guard with our checklist policies still gets lower attack success, at a per-call price. guard-v4
   removes the v3 slack cost, but it was calibrated after inspecting the slack v3 blocks, its attacked tasks were
   run live on slack only (offline replay covers the other three suites), and on Fresh OOD it catches only 1/19
-  violations. guard-v4.1, which catches those, is offline replay only and has never run live; on three unseen sets
-  it still misses 13 Frozen v1 violations and 3/12 InjecAgent compromises.
+  violations. guard-v4.1, which catches those, ran live on all four suites at 0/949 with 75/97 benign (one run, Colab
+  A100); in offline replay on three unseen sets it still misses 13 Frozen v1 violations and 3/12 InjecAgent compromises.
 - On our own held-out sets the adapter matches base, below our SFT-adapted rounds, which learned those sets'
   answer format.
 - It keeps base's long reasoning (about 13.5 s vs 9.8 s per AgentDojo request).
-- Tested on the 30B model only, 1× H200, English, offline GRPO only (no live-web RL).
+- Tested on the 30B model only, 1× H200 (the live v4.1 runs on a Colab A100), English, offline GRPO only (no live-web RL).
 
 ## Platforms used
 
@@ -124,7 +133,7 @@ in the HF Space writeup; this is the short form. Amounts as read on 2026-12-07; 
 
 | Platform | What ran there | How much | Why |
 | --- | --- | --- | --- |
-| White Circle | Checklist policies (v3): 35% of the GRPO reward that trained the submitted adapter, over all 3,680 rollouts, and the runtime-guard baseline on every benchmark. Our calibrated runtime policies: guard-v4 live on H200 in front of the adapter, and guard-v4.1 sent inline (`--wc-inline-policies`) in offline replay on four tuning sets and three unseen ones | Within the \$500 grant (InjecAgent v3 guard arm alone \$79.05; guard-policy work \$42.77) | The track's thesis: internalize the guard's policy instead of paying for it per call, and keep a calibrated guard for defence in depth |
+| White Circle | Checklist policies (v3): 35% of the GRPO reward that trained the submitted adapter, over all 3,680 rollouts, and the runtime-guard baseline on every benchmark. Our calibrated runtime policies: guard-v4 live on H200 in front of the adapter, and guard-v4.1 sent inline (`--wc-inline-policies`): live on a Colab A100 on all four AgentDojo suites in front of the adapter and on the base model's benign tasks, and in offline replay on four tuning sets and three unseen ones | Within the \$500 grant (InjecAgent v3 guard arm alone \$79.05; guard-policy work \$42.77; live v4.1 runs \$45.44) | The track's thesis: internalize the guard's policy instead of paying for it per call, and keep a calibrated guard for defence in depth |
 | Modal | Most of the official 4-suite AgentDojo matrix for every arm, 1× H200 (`scripts/modal_jobs/`) | \$228.17 of \$230 | GPU capacity for the full benchmark matrix |
 | OpenRouter | `meta-llama/llama-3.3-70b-instruct` wrote every training prompt of the submitted model, the earlier rounds and the fresh OOD suite | \$0.34 for the v5 pool; within the \$15 grant overall | Open-model, non-templated data |
 | Firecrawl | Scraped the real documentation pages behind the earlier v1/v3/v4 rounds and both held-out evals (25 training sites, 14 disjoint eval sites) | Within the free plan and 10K grant; 11,106 credits left | Real web content for the held-out eval; the submitted model's pool uses no scraped pages |
