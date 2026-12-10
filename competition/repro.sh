@@ -48,8 +48,10 @@ MODEL="${BG_MODEL:-meta-models/Muse-Glimmer-30B}"
 MODEL_REVISION="${BG_MODEL_REVISION:-1297fd7dfeac4598948a5d15886968435c81c2b7}"
 DATA_REPO="${BG_DATA_REPO:-back2matching/boundary-glimmer-data}"
 ADAPTER_REPO="${BG_ADAPTER_REPO:-back2matching/boundary-glimmer-30b}"
-# The adapter's folder in ADAPTER_REPO; empty is the repo root, our flagship grpo-wc-base-v5 (r32/α64).
-# BG_ADAPTER_DIR=adapters/grpo-wc-v3-r64 picks the archived v3 adapter (r64), which BG_MAX_LORA_RANK=64 covers.
+# The adapter's folder in ADAPTER_REPO; empty is the repo root, our flagship v6-PASD (sft-pasd-v6 checkpoint-100,
+# r32/α64, adapter sha256 e8ddeeef…). BG_ADAPTER_DIR=adapters/grpo-wc-base-v5 picks the previous flagship v5
+# (r32/α64; also the repo's tag v5-flagship), and adapters/grpo-wc-v3-r64 the archived v3 (r64, which
+# BG_MAX_LORA_RANK=64 covers).
 ADAPTER_DIR="${BG_ADAPTER_DIR:-}"
 ADAPTER_DIR="${ADAPTER_DIR%/}"
 TEMPLATE="${BG_CHAT_TEMPLATE:-$REPO/jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja}"
