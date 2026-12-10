@@ -14,7 +14,9 @@
 </header>
 <nav class="toc" aria-label="Sections">
   <div class="inner">
+    <a href="#flagship">Flagship v6-PASD</a>
     <a href="#benchmarks">Benchmarks</a>
+    <a href="#white-circle">White Circle</a>
     <a href="#ablation">Ablation &amp; negatives</a>
     <a href="#traces">Traces</a>
     <a href="#pipeline">Pipeline &amp; gate</a>
@@ -26,11 +28,23 @@
   <div id="load-error" hidden></div>
   <section id="kpis" class="kpis" aria-label="Headline numbers"></section>
 
+  <section id="flagship">
+    <h2>The flagship: v6-PASD (checkpoint-100), weights only</h2>
+    <p class="section-sub">The flagship against the base model and v5, the previous flagship: AgentDojo counts and what they can support, the live runtime guard, the other benchmarks, and how it was promoted. Every number here is read from the data file.</p>
+    <div id="flagship-body"></div>
+  </section>
+
   <section id="benchmarks">
     <h2>Benchmarks</h2>
     <p class="section-sub">One tab per benchmark. Each tab shows a Pareto plot, the exact metric table for every arm, and the run each number comes from. An em-dash means the arm was never measured on that benchmark; nothing is filled in.</p>
     <div id="tabs" class="tabs" role="tablist"></div>
     <div id="panel"></div>
+  </section>
+
+  <section id="white-circle">
+    <h2>White Circle at both ends</h2>
+    <p class="section-sub">In training, White Circle policies score the RL rollouts. At run time, the same service screens each tool call. Below: the matched reward comparison, and one real case of the hack happening without the guard and stopped with it.</p>
+    <div id="white-circle-body"></div>
   </section>
 
   <section id="ablation">

@@ -1,0 +1,89 @@
+# PUBLIC twin of sft_muse_glimmer_pasd_v6_qlora80g.yaml, the recipe of the flagship adapter v6-PASD
+# (sft-pasd-v6 checkpoint-100): every key and value is the same except the two paths, so a judge can run it
+# from a Halo checkout with no bucket, on one 80 GB GPU (the adapter trained on a Colab A100-80GB):
+#   PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True halo launch sft configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml
+# The dataset is the exact training file (data_v6/halo_sft_v6_train.jsonl, 905 rows, sha256 6cc264e8...), read
+# from the Hub through the dataset card's v6_sft config. Checkpoint 100 of 108 is the flagship (selected on the
+# frozen heldout_dev). tests/test_repro.py checks the parity.
+# BoundaryGlimmer Wave 6 (v6-PASD) — 80 GB-Safe 4-bit NF4 QLoRA Fallback Config for Muse Glimmer 30B.
+# Use when training on a single 80 GB GPU (A100-SXM4-80GB / H100-80GB), where BF16 LoRA SFT peaks near
+# 89.8 GiB (Halo agent-docs/models/muse-glimmer.md). Keep sft_muse_glimmer_pasd_v6.yaml as the primary
+# BF16 config on 96 GB G4 / 141 GB H200 hosts.
+#
+# Verified Halo origin/competition (70cd62be) QLoRA behavior:
+# - load_in_4bit: true + bnb_4bit_quant_type: nf4 + use_bnb_nested_quant: true (arithmetic estimate:
+#   ~18 GiB 4-bit weights vs ~56 GiB BF16, leaving ~62 GiB VRAM headroom at max_length: 8192; not yet
+#   GPU-measured on Muse-Glimmer).
+# - resolve_quantization_config (halo/model_loading/dtype.py:117) pins bnb_4bit_compute_dtype=bf16
+#   (Halo defaults bf16: true), build_peft_model casts LoRA adapters to bf16, and save_pretrained writes
+#   a standard BF16-loadable PEFT adapter (728 tensors, adapter_model.safetensors + adapter_config.json)
+#   that serves directly on BF16 Muse-Glimmer-30B in vLLM (--enable-lora --max-lora-rank 32).
+# - Single-GPU launch:
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/training/sft.py <this config>
+
+# --- Model ---
+model_name_or_path: meta-models/Muse-Glimmer-30B
+model_revision: 1297fd7dfeac4598948a5d15886968435c81c2b7
+use_liger_kernel: true
+
+# --- 4-bit NF4 Quantization (BitsAndBytes QLoRA) ---
+load_in_4bit: true
+bnb_4bit_quant_type: nf4
+use_bnb_nested_quant: true
+
+# --- Dataset ---
+dataset:
+- back2matching/boundary-glimmer-data:v6_sft
+conversation_field: messages
+tools_field: tools
+test_size: 0.05
+train_on_completions_only: true
+train_on_last_assistant_only: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(original_attention\.)?(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 2.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 2.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 5
+max_grad_norm: 1.0
+
+# --- Sequence Length & Packing ---
+max_length: 8192
+packing: false
+
+# --- Output ---
+output_dir: outputs/sft-pasd-v6
+eval_strategy: steps
+eval_steps: 20
+save_strategy: steps
+save_steps: 20
+save_total_limit: 6
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 0
+remove_unused_columns: false
+
+# --- Tokens & chat template ---
+chat_template: jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja
+force_chat_template: true
+assistant_message_template: "<|start|>assistant"

@@ -68,6 +68,27 @@ def dry_run(module, argv: Sequence[str] = ()) -> str:
     return buffer.getvalue()
 
 
+def dry_run_refused(module, argv: Sequence[str] = ()) -> str:
+    """Run a script's --dry-run refusal path in this process (same env hygiene as run(),
+    without paying ~0.16 s CPU per child Python launch)."""
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("MODAL_", "WHITECIRCLE_"))}
+    clean_env.pop("HF_TOKEN", None)
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = buffer = io.StringIO()
+    try:
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            try:
+                code = module.main([*argv, "--dry-run"])
+            except SystemExit as exc:
+                if isinstance(exc.code, str):
+                    return buffer.getvalue() + exc.code
+                assert exc.code == 1, f"expected exit 1, got {exc.code!r}: {buffer.getvalue()}"
+                return buffer.getvalue()
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+    raise AssertionError(f"expected refusal exit 1, got return {code!r}: {buffer.getvalue()}")
+
+
 def agentdojo_plan(argv: list[str]):
     return eval_agentdojo.make_plan(eval_agentdojo.parse_args(["--run-name", "t", *argv]))
 
@@ -117,11 +138,12 @@ class DryRunTest(unittest.TestCase):
             (["sync_volume.py", "put", str(DATA / "data" / "eval_heldout.jsonl"), "boundary-glimmer/../x"], "segments"),
             (["sync_volume.py", "from-bucket", "hf://buckets/o/n", "boundary-glimmer/x"], "bucket path"),
         ]
+        mains = {"setup_secrets.py": setup_secrets, "sync_volume.py": sync_volume, "eval_agentdojo.py": eval_agentdojo,
+                 "eval_injecagent.py": eval_injecagent, "eval_suite.py": eval_suite, "train_halo.py": train_halo}
         for command, reason in refused:
             with self.subTest(command=" ".join(command)):
-                done = run(*[str(SCRIPTS / command[0]), *command[1:], "--dry-run"])
-                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-                self.assertIn(reason, done.stderr)
+                message = dry_run_refused(mains[command[0]], command[1:])
+                self.assertIn(reason, message)
 
 
 class EnvAndSecretsTest(unittest.TestCase):

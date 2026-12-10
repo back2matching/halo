@@ -151,6 +151,23 @@ class PublicConfigTest(unittest.TestCase):
         self.assertEqual(public["output_dir"], "outputs/grpo-wc-base-v5")
         self.assertNotIn("/outputs/", public_text)
 
+    def test_v6_parity_with_the_trained_config(self) -> None:
+        """The flagship v6-PASD recipe: the QLoRA config it trained with, only its two paths changed."""
+        import yaml
+
+        halo = ROOT / "configs" / "halo"
+        trained = yaml.safe_load((halo / "sft_muse_glimmer_pasd_v6_qlora80g.yaml").read_text(encoding="utf-8"))
+        public_text = (halo / "sft_muse_glimmer_pasd_v6_qlora80g_public.yaml").read_text(encoding="utf-8")
+        public = yaml.safe_load(public_text)
+        self.assertEqual(list(public), list(trained))
+        paths = {"dataset", "output_dir"}
+        self.assertEqual({k: v for k, v in public.items() if k not in paths},
+                         {k: v for k, v in trained.items() if k not in paths})
+        self.assertEqual(trained["dataset"], ["/outputs/boundary-glimmer/data/halo_sft_v6_train.jsonl"])
+        self.assertEqual(public["dataset"], ["back2matching/boundary-glimmer-data:v6_sft"])
+        self.assertEqual(public["output_dir"], "outputs/sft-pasd-v6")
+        self.assertNotIn("/outputs/", public_text)
+
 
 class InjecAgentDownloadTest(unittest.TestCase):
     """The InjecAgent download snippet, run offline: it keeps a file whose sha256 matches and stops at one that

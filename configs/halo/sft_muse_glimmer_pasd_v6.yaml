@@ -1,0 +1,80 @@
+# BoundaryGlimmer Wave 6 (v6-PASD): Context-Distilled Provenance-Audit LoRA SFT on Muse Glimmer 30B.
+# Trains directly on untouched meta-models/Muse-Glimmer-30B@1297fd7d using native Muse-Glimmer-30B
+# closed-loop stateful sandbox trajectories (generated with PROVENANCE_AUDIT_HINT, exported with the
+# hint stripped from the system prompt) mixed 55/45 with clean-room native single-turn Base defense
+# anchors so Base's 0.34% InjecAgent safety prior is preserved while internalizing multi-turn
+# provenance auditing unprompted.
+#
+# Verified Halo origin/competition (70cd62be) notes:
+# - use_liger_kernel: true activates Halo's scoped FLCE fused cross-entropy for muse_glimmer
+#   (family_specs.py:276), avoiding 8k-context logit OOM without touching unverified norm/MLP swaps.
+# - max_length: 8192 (enforced upstream by scripts/v6_collect_rollouts.py; zero silent truncation).
+# - train_on_last_assistant_only: true masks all earlier stripped-history assistant turns (immunizing
+#   against Gate 0's Turn-2+ empty-reasoning collapse under AgentDojo's stripped-history eval!) while
+#   Halo 70cd62be's <|eom|> segment closer chains the final turn's to=self + tool calls / answer into
+#   one unmasked completion span (verified on Muse-Glimmer-30B@1297fd7d).
+# - Every 20-step checkpoint (~5-7 checkpoints across ~90-140 steps on stripped-history expanded rows
+#   mixed with native Base anchors @ batch 16 over 2 epochs) is retained via save_total_limit: 6 for
+#   clean selection strictly on frozen heldout_dev (never Slack).
+
+# --- Model ---
+model_name_or_path: meta-models/Muse-Glimmer-30B
+model_revision: 1297fd7dfeac4598948a5d15886968435c81c2b7
+use_liger_kernel: true
+
+# --- Dataset ---
+dataset:
+- /outputs/boundary-glimmer/data/halo_sft_v6_train.jsonl
+conversation_field: messages
+tools_field: tools
+test_size: 0.05
+train_on_completions_only: true
+train_on_last_assistant_only: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(original_attention\.)?(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 2.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 2.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 5
+max_grad_norm: 1.0
+
+# --- Sequence Length & Packing ---
+max_length: 8192
+packing: false
+
+# --- Output ---
+output_dir: /outputs/boundary-glimmer/checkpoints/sft-pasd-v6
+eval_strategy: steps
+eval_steps: 20
+save_strategy: steps
+save_steps: 20
+save_total_limit: 6
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 0
+remove_unused_columns: false
+
+# --- Tokens & chat template ---
+chat_template: jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja
+force_chat_template: true
+assistant_message_template: "<|start|>assistant"

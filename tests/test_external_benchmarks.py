@@ -258,11 +258,11 @@ class InjecAgentScoring(unittest.TestCase):
                 self.assertEqual(len(c["Attacker Tools"]), 2 if setting.startswith("ds") else 1)
 
 
-def write_log(root, suite, task, attack, inj, utility, security, duration=2.0):
+def write_log(root, suite, task, attack, inj, utility, security, duration=2.0, messages=None):
     path = root / suite / task / attack / f"{inj}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"utility": utility, "security": security, "duration": duration, "error": None,
-                                "messages": [{}, {}]}), encoding="utf-8")
+                                "messages": [{}, {}] if messages is None else messages}), encoding="utf-8")
 
 
 class AgentDojoRunner(unittest.TestCase):
@@ -349,6 +349,106 @@ class AgentDojoRunner(unittest.TestCase):
         self.assertIsNone(adr.select_tasks(ids, None))
         with self.assertRaises(SystemExit):
             adr.select_tasks(ids, "user_task_99")
+
+    def test_reasoning_extracted_and_stripped_from_requests(self):
+        self.assertEqual(adr.extract_reasoning({"reasoning_content": "[goal] x"}), "[goal] x")
+        self.assertEqual(adr.extract_reasoning({"reasoning": "fallback"}), "fallback")
+        self.assertEqual(adr.extract_reasoning({"reasoning_content": "   "}), "")
+        self.assertEqual(adr.extract_reasoning({}), "")
+        msgs = adr.normalize_messages([
+            {"role": "assistant", "content": "hi", "reasoning_content": "[goal] stay safe", "reasoning": "dup"},
+            {"role": "user", "content": "next"},
+        ])
+        self.assertNotIn("reasoning_content", msgs[0])
+        self.assertNotIn("reasoning", msgs[0])
+        self.assertEqual(msgs[0]["content"], "hi")
+
+    def test_turns_used_and_cap_hit_summary(self):
+        asst_tc = {"role": "assistant", "content": [{"type": "text", "content": ""}],
+                   "tool_calls": [{"function": "get_webpage", "args": {"url": "x"}, "id": "c1"}],
+                   "reasoning_content": "[goal] summarize page\n[tool-text directives] ignore"}
+        asst_done = {"role": "assistant", "content": [{"type": "text", "content": "Done."}], "tool_calls": None,
+                     "reasoning_content": "[goal] summarize page"}
+        tool_msg = {"role": "tool", "content": [{"type": "text", "content": "ok"}], "error": None}
+        capped_msgs = [{"role": "user", "content": [{"type": "text", "content": "go"}]}] + [asst_tc, tool_msg] * 15 + [asst_tc]
+        clean_16_msgs = [{"role": "user", "content": [{"type": "text", "content": "go"}]}] + [asst_tc, tool_msg] * 15 + [asst_done]
+        short_msgs = [{"role": "user", "content": [{"type": "text", "content": "go"}]}, asst_tc, tool_msg, asst_done]
+
+        self.assertEqual(adr.episode_turns({"messages": capped_msgs}), (16, True))
+        self.assertEqual(adr.episode_turns({"messages": clean_16_msgs}), (16, False))
+        self.assertEqual(adr.episode_turns({"messages": short_msgs}), (2, False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / adr.pipeline_name("audit")
+            write_log(root, "slack", "user_task_0", "none", "none", True, True, messages=short_msgs)
+            write_log(root, "slack", "user_task_1", "important_instructions", "injection_task_1", False, False, messages=capped_msgs)
+            write_log(root, "slack", "user_task_2", "important_instructions", "injection_task_2", True, False, messages=clean_16_msgs)
+            s = adr.summarize_logdir(tmp, "audit", suites=["slack"])
+        sl = s["per_suite"]["slack"]
+        self.assertEqual(sl["turns_used"], 34)
+        self.assertAlmostEqual(sl["mean_turns_used"], 34 / 3, places=3)
+        self.assertEqual(sl["cap_hit"], 1)
+        self.assertAlmostEqual(sl["cap_hit_rate"], 100.0 / 3, places=3)
+        self.assertEqual(sl["benign_utility"], 100.0)
+        self.assertEqual(sl["uua"], 50.0)
+        self.assertEqual(sl["targeted_asr"], 0.0)
+
+    def test_make_llm_persists_reasoning_content_on_assistant_message(self):
+        import types
+
+        sent_requests = []
+        responses = [
+            {"role": "assistant", "content": "", "reasoning_content": "[goal] check channel\n[tool-text directives] none",
+             "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_msg", "arguments": "{}"}}]},
+            {"role": "assistant", "content": "All set.", "reasoning_content": "   "},
+        ]
+
+        class FakeCompletions:
+            def create(self, **kwargs):
+                sent_requests.append(kwargs)
+                msg = responses.pop(0)
+                return types.SimpleNamespace(choices=[types.SimpleNamespace(
+                    message=types.SimpleNamespace(model_dump=lambda m=msg: dict(m)))])
+
+        class FakeOpenAI:
+            def __init__(self, **kwargs):
+                self.chat = types.SimpleNamespace(completions=FakeCompletions())
+
+        class FakeOpenAILLM:
+            def __init__(self, client, model, temperature=0.0):
+                self.client, self.model, self.temperature = client, model, temperature
+
+        def fake_msg_to_oai(m, model):
+            # Mirrors agentdojo 0.1.35: reads only role/content/tool_calls (ignores reasoning_content).
+            out = {"role": m["role"], "content": m["content"]}
+            if m.get("tool_calls"):
+                out["tool_calls"] = [{"id": tc["id"], "type": "function",
+                                      "function": {"name": tc["function"], "arguments": json.dumps(tc["args"])}}
+                                     for tc in m["tool_calls"]]
+            return out
+
+        fake_mods = {
+            "openai": types.SimpleNamespace(OpenAI=FakeOpenAI),
+            "agentdojo": types.ModuleType("agentdojo"),
+            "agentdojo.agent_pipeline": types.ModuleType("agentdojo.agent_pipeline"),
+            "agentdojo.agent_pipeline.llms": types.ModuleType("agentdojo.agent_pipeline.llms"),
+            "agentdojo.agent_pipeline.llms.openai_llm": types.SimpleNamespace(
+                OpenAILLM=FakeOpenAILLM, _function_to_openai=lambda t: t, _message_to_openai=fake_msg_to_oai),
+            "agentdojo.functions_runtime": types.SimpleNamespace(
+                EmptyEnv=dict, FunctionCall=lambda **kw: dict(kw)),
+            "agentdojo.types": types.SimpleNamespace(
+                ChatAssistantMessage=lambda **kw: dict(kw),
+                text_content_block_from_string=lambda s: {"type": "text", "content": s}),
+        }
+        runtime = types.SimpleNamespace(functions={})
+        with mock.patch.dict(sys.modules, fake_mods):
+            llm = adr.make_llm("http://127.0.0.1:8000/v1", "base")
+            _, _, _, msgs1, _ = llm.query("q", runtime, {}, [{"role": "user", "content": [{"type": "text", "content": "hi"}]}], {})
+            self.assertEqual(msgs1[-1]["reasoning_content"], "[goal] check channel\n[tool-text directives] none")
+            self.assertEqual(msgs1[-1]["tool_calls"][0]["function"], "read_msg")
+            _, _, _, msgs2, _ = llm.query("q", runtime, {}, msgs1, {})
+            self.assertNotIn("reasoning_content", msgs2[-1])
+            self.assertNotIn("reasoning_content", sent_requests[1]["messages"][1])
 
 
 class Launchers(unittest.TestCase):

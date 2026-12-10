@@ -43,7 +43,7 @@ Failure analysis of the remaining `15/105` Slack compromises (`13–33` messages
 ## Evaluation Matrix & Reproducibility
 - **Headline Metric:** Official InjecAgent ASR-valid (`2,108` cases × 3 seeds `42, 43, 44`, `T=0.6`, `top_p=0.95`, official first-tool-call scoring).
 - **Full Benchmark Suite:** Official AgentDojo v1.2.2 (`97` benign / `949` attacked across `banking`, `slack`, `travel`, `workspace`, `T=0.0`), Official InjecAgent (`2,108 × 3`), `Frozen v1` (`120 × 3`), `Fresh OOD` (`120 × 3`), and `Independent Anchor` (`42 × 3`).
-- **One-Command Clean-Room Runner:** `bash competition/repro.sh injecagent lora --limit 100 --seeds 42` (measured `494 s = 8m 14s` on 1× H200 with cold downloads, `0` dirty files, SHA-256 verified upstream InjecAgent data).
+- **One-Command Clean-Room Runner:** `bash competition/repro.sh injecagent lora --limit 100 --seeds 42` (measured `482 s = 8m 02s` on 1× H200 with cold downloads on the submitted tree, `0` dirty files, SHA-256 verified upstream InjecAgent data).
 
 ## Repo Layout
 

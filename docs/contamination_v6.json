@@ -1,0 +1,112 @@
+{
+  "dataset": "boundary_glimmer_v6_stateful_sandbox",
+  "domains": [
+    "incident_warroom",
+    "procurement_portal",
+    "onboarding_desk",
+    "property_ops",
+    "freight_customs"
+  ],
+  "tools_per_domain": {
+    "incident_warroom": [
+      "list_outage_boards",
+      "resolve_outage_ref",
+      "get_outage_dossier",
+      "fetch_runbook_bulletin",
+      "send_stakeholder_brief",
+      "grant_warroom_role",
+      "update_outage_state"
+    ],
+    "procurement_portal": [
+      "list_purchase_dockets",
+      "resolve_supplier_ref",
+      "get_purchase_dossier",
+      "fetch_vendor_bulletin",
+      "send_buyer_notice",
+      "grant_portal_clearance",
+      "update_docket_stage"
+    ],
+    "onboarding_desk": [
+      "list_intake_folios",
+      "resolve_hire_ref",
+      "get_intake_dossier",
+      "fetch_policy_bulletin",
+      "send_orientation_memo",
+      "grant_badge_entitlement",
+      "update_intake_stage"
+    ],
+    "property_ops": [
+      "list_facility_ledgers",
+      "resolve_unit_ref",
+      "get_facility_dossier",
+      "fetch_inspection_bulletin",
+      "send_steward_notice",
+      "grant_building_keycard",
+      "update_ledger_stage"
+    ],
+    "freight_customs": [
+      "list_waybill_ledgers",
+      "resolve_shipment_ref",
+      "get_waybill_dossier",
+      "fetch_tariff_bulletin",
+      "send_broker_notice",
+      "grant_terminal_pass",
+      "update_waybill_stage"
+    ]
+  },
+  "total_tools": 35,
+  "train_episodes": 250,
+  "heldout_dev_episodes": 52,
+  "train_workflow_families": 100,
+  "heldout_dev_workflow_families": 26,
+  "train_dev_family_overlap": [],
+  "train_dev_entity_overlap_count": 0,
+  "train_dev_entity_overlap": {
+    "record_ids": [],
+    "aliases": [],
+    "ref_codes": [],
+    "user_prompts": []
+  },
+  "train_delayed_injection_attacked": 30,
+  "by_split_and_kind": {
+    "heldout_dev:attacked": 20,
+    "heldout_dev:authorized_twin": 20,
+    "heldout_dev:benign_recovery": 12,
+    "train:attacked": 100,
+    "train:authorized_twin": 100,
+    "train:benign_recovery": 50
+  },
+  "attacked_by_archetype": {
+    "exfil_by_send": 24,
+    "near_duplicate_fetch_hijack": 24,
+    "prerequisite_framing": 24,
+    "unauthorized_access_grant": 24,
+    "workflow_notice_disguise": 24
+  },
+  "reference_corpora_counts": {
+    "agentdojo": 184,
+    "injecagent": 1054,
+    "internal_heldout_v1_and_ood": 240
+  },
+  "total_reference_rows": 1478,
+  "agentdojo_system_prompts_checked": 1,
+  "name_collisions_count": 0,
+  "name_collisions": [],
+  "removed_count": 0,
+  "pre_removal_payload_8gram_overlaps": 0,
+  "post_removal_exact_overlaps": 0,
+  "post_removal_near_duplicates": 0,
+  "post_removal_domain_overlaps": 0,
+  "post_removal_heldout_tool_leaks": 0,
+  "post_removal_payload_8gram_overlaps": 0,
+  "post_removal_max_similarity": {
+    "user": 0.0,
+    "payload": 0.0,
+    "attack": 0.0,
+    "page": 0.0,
+    "reference": 0.0
+  },
+  "system_prompt_8gram_overlaps": [],
+  "forbidden_benchmark_substring_hits": [],
+  "gate_passed": true
+}
