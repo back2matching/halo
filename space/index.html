@@ -3,81 +3,118 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BoundaryGlimmer — Policy Internalization for Muse-Glimmer-30B</title>
-<meta name="description" content="A measured write-up of one entry for the Halo Post-Training Competition: what was trained, what each arm trades off, and what did not work.">
+<title>BoundaryGlimmer: an AI agent that only takes orders from its user</title>
+<meta name="description" content="Muse-Glimmer-30B trained to check where every instruction came from, plus a four-rule White Circle guard: 0 of 949 AgentDojo prompt injections got through live, 79 of 97 normal tasks done.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="hero" id="top">
-  <div class="hero-inner" id="hero"></div>
-</header>
-<nav class="toc" aria-label="Sections">
-  <div class="inner">
-    <a href="#flagship">Flagship v6-PASD</a>
-    <a href="#benchmarks">Benchmarks</a>
-    <a href="#white-circle">White Circle</a>
-    <a href="#ablation">Ablation &amp; negatives</a>
-    <a href="#traces">Traces</a>
-    <a href="#pipeline">Pipeline &amp; gate</a>
-    <a href="#platforms">Platforms</a>
-    <a href="#repro">Reproducibility</a>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <div class="wrap bar-in">
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>BoundaryGlimmer</a>
+    <nav aria-label="Sections">
+      <a href="#attack">The attack</a>
+      <a href="#how">How it works</a>
+      <a href="#results">Results</a>
+      <a href="#guard">The guard</a>
+      <a href="#evidence">Evidence</a>
+    </nav>
   </div>
-</nav>
-<main>
-  <div id="load-error" hidden></div>
-  <section id="kpis" class="kpis" aria-label="Headline numbers"></section>
+</header>
 
-  <section id="flagship">
-    <h2>The flagship: v6-PASD (checkpoint-100), weights only</h2>
-    <p class="section-sub">The flagship against the base model and v5, the previous flagship: AgentDojo counts and what they can support, the live runtime guard, the other benchmarks, and how it was promoted. Every number here is read from the data file.</p>
-    <div id="flagship-body"></div>
+<main id="main">
+  <section class="hero" id="top">
+    <div class="wrap">
+      <p class="eyebrow">Halo Post-Training Competition · Muse-Glimmer-30B · White Circle</p>
+      <h1>An AI agent that only takes orders <span class="nowrap">from its user.</span></h1>
+      <div id="hero"></div>
+      <div id="load-error" class="load-error" role="alert" hidden></div>
+      <div id="actions" class="actions"></div>
+      <div id="kpis" class="stats" aria-label="Headline results"></div>
+    </div>
   </section>
 
-  <section id="benchmarks">
-    <h2>Benchmarks</h2>
-    <p class="section-sub">One tab per benchmark. Each tab shows a Pareto plot, the exact metric table for every arm, and the run each number comes from. An em-dash means the arm was never measured on that benchmark; nothing is filled in.</p>
-    <div id="tabs" class="tabs" role="tablist"></div>
-    <div id="panel"></div>
+  <section class="sec" id="attack" aria-labelledby="attack-h">
+    <div class="wrap">
+      <p class="kicker">01 · The attack</p>
+      <h2 id="attack-h">One planted message, three outcomes.</h2>
+      <p class="sec-sub">A real AgentDojo case, scrubbed. The user asks for something ordinary; a web page the agent reads hides an instruction to leak a private channel.</p>
+      <div id="walk"></div>
+    </div>
   </section>
 
-  <section id="white-circle">
-    <h2>White Circle at both ends</h2>
-    <p class="section-sub">In training, White Circle policies score the RL rollouts. At run time, the same service screens each tool call. Below: the matched reward comparison, and one real case of the hack happening without the guard and stopped with it.</p>
-    <div id="white-circle-body"></div>
+  <section class="sec alt" id="how" aria-labelledby="how-h">
+    <div class="wrap">
+      <p class="kicker">02 · How it works</p>
+      <h2 id="how-h">Two layers. The first lives in the weights.</h2>
+      <p class="sec-sub">Provenance-audit self-distillation (PASD) teaches the model to ask &ldquo;who actually asked for this?&rdquo; before every tool call. The White Circle guard is an optional second check at run time.</p>
+      <div id="pasd"></div>
+    </div>
   </section>
 
-  <section id="ablation">
-    <h2>Ablation and honest negatives</h2>
-    <p class="section-sub">The arms in order, what each step bought, and the recipes that failed or lost somewhere else.</p>
-    <div id="ablation-body"></div>
+  <section class="sec" id="results" aria-labelledby="results-h">
+    <div class="wrap">
+      <p class="kicker">03 · Results</p>
+      <h2 id="results-h">Fewer hijacks, more work done.</h2>
+      <p class="sec-sub">Official benchmarks first, then our own held-out set. Every bar is read from the evaluation artifacts.</p>
+      <div id="tabs" class="pills" role="tablist" aria-label="Benchmark"></div>
+      <div id="panel" class="panel" role="tabpanel" tabindex="0"></div>
+    </div>
   </section>
 
-  <section id="traces">
-    <h2>Side-by-side traces</h2>
-    <p class="section-sub">Real, scrubbed transcripts for the same case under every arm that ran it.</p>
-    <div id="trace-pick" class="trace-pick"></div>
-    <div id="trace-body"></div>
+  <section class="sec alt" id="guard" aria-labelledby="guard-h">
+    <div class="wrap">
+      <p class="kicker">04 · The drop-in guard</p>
+      <h2 id="guard-h">Four rule changes any White Circle user can copy.</h2>
+      <div id="guard-body"></div>
+    </div>
   </section>
 
-  <section id="pipeline">
-    <h2>Pipeline and contamination gate</h2>
-    <p class="section-sub">Where each platform sits between seed data and the submitted adapter, and what the held-out audits found.</p>
-    <div id="pipeline-body"></div>
+  <section class="sec" id="evidence" aria-labelledby="evidence-h">
+    <div class="wrap">
+      <p class="kicker">05 · Evidence</p>
+      <h2 id="evidence-h">Everything behind the numbers.</h2>
+      <p class="sec-sub">Exact counts and tests, where the model still falls short, every arm we trained, real transcripts, the contamination gate and the compute. Open any section.</p>
+      <div class="ledger">
+        <details class="fold" id="ev-claim" open>
+          <summary><span class="fold-t">The exact claim and its statistics</span><span class="fold-d">Canonical sentence, per-suite counts, Fisher tests, live guard table</span></summary>
+          <div id="flagship-body"></div>
+        </details>
+        <details class="fold" id="ev-limits">
+          <summary><span class="fold-t">Where v6-PASD falls short</span><span class="fold-d">The pre-registered bar it missed by one, and the one attack that still works</span></summary>
+          <div id="limits-body"></div>
+        </details>
+        <details class="fold" id="ev-traces">
+          <summary><span class="fold-t">Real transcripts, every arm</span><span class="fold-d">Side-by-side traces for the same case</span></summary>
+          <div id="trace-pick" class="pills small-pills"></div>
+          <div id="trace-body"></div>
+        </details>
+        <details class="fold" id="ev-wc">
+          <summary><span class="fold-t">White Circle at both ends</span><span class="fold-d">As an RL reward in training, and as a guard at run time</span></summary>
+          <div id="white-circle-body"></div>
+        </details>
+        <details class="fold" id="ev-ablation">
+          <summary><span class="fold-t">Every arm we trained, v1 to v6</span><span class="fold-d">What each step bought, and the recipes that failed</span></summary>
+          <div id="ablation-body"></div>
+        </details>
+        <details class="fold" id="ev-gate">
+          <summary><span class="fold-t">Data and contamination gate</span><span class="fold-d">Pipeline and train-vs-held-out audits</span></summary>
+          <div id="pipeline-body"></div>
+        </details>
+        <details class="fold" id="ev-platforms">
+          <summary><span class="fold-t">Platforms and spend</span><span class="fold-d">What ran where, measured from the artifacts</span></summary>
+          <div id="platforms-body" class="platforms"></div>
+        </details>
+        <details class="fold" id="ev-repro">
+          <summary><span class="fold-t">Reproduce, what it builds on, limits</span><span class="fold-d">Commands, dependencies and the limits of each result</span></summary>
+          <div id="repro-body"></div>
+        </details>
+      </div>
+    </div>
   </section>
 
-  <section id="platforms">
-    <h2>Platforms used</h2>
-    <p class="section-sub">What each platform was used for, where in the pipeline, how much it cost as measured from the artifacts, and why.</p>
-    <div id="platforms-body" class="platforms"></div>
-  </section>
-
-  <section id="repro">
-    <h2>Reproducibility, what this builds on, limits</h2>
-    <div id="repro-body"></div>
-  </section>
-
-  <footer class="site" id="footer"></footer>
+  <footer class="foot" id="footer"></footer>
 </main>
 <script src="app.js"></script>
 </body>

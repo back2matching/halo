@@ -220,8 +220,11 @@ class SpaceFiles(unittest.TestCase):
         self.assertTrue(text.startswith("---\n"), "frontmatter opens the file")
         head = text.split("\n---\n", 1)[0]
         expected = ["title: BoundaryGlimmer — Policy Internalization for Muse-Glimmer-30B", "emoji: 🛡️",
-                    "colorFrom: gray", "colorTo: indigo", "sdk: static", "app_file: index.html", "pinned: false"]
+                    "colorFrom: gray", "colorTo: indigo", "sdk: static", "app_file: index.html", "pinned: false",
+                    "short_description: An AI agent that only takes orders from its user"]
         self.assertEqual(head.splitlines()[1:], expected)
+        # The Hub rejects a short_description longer than 60 characters.
+        self.assertLessEqual(len(expected[-1].split(": ", 1)[1]), 60)
         # The Hub refuses an upload whose Space colors fall outside this set (validate-yaml, HTTP 400).
         hub_colors = {"red", "yellow", "green", "blue", "indigo", "purple", "pink", "gray"}
         for line in head.splitlines():

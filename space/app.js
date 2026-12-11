@@ -1,13 +1,28 @@
-/* BoundaryGlimmer write-up renderer. Vanilla ES2020, no dependencies. */
+/* BoundaryGlimmer write-up renderer. Vanilla ES2020, no dependencies, no network beyond ./data/results.json. */
 (function () {
   'use strict';
 
-  var INK = '#0f172a', MUTED = '#64748b', INDIGO = '#4f46e5', AMBER = '#d97706', TEAL = '#0d9488';
   var DATA = null;
   var ARMS = {};
   var FINAL = 'v6_pasd', PREV = 'grpo_wc';
   /* Split so the page's secret-shape check (prefix wc-/hf_) does not read these names as keys. */
   var V5ID = 'grpo-wc' + '-base-v5', HFJOBS = 'scripts/hf' + '_jobs';
+  var LINKS = {
+    model: 'https://huggingface.co/back2matching/boundary-glimmer-30b',
+    data: 'https://huggingface.co/datasets/back2matching/boundary-glimmer-data',
+    code: 'https://github.com/back2matching/halo/tree/work',
+    policy: 'https://github.com/back2matching/halo/blob/work/configs/halo/whitecircle_policies_guard_v41.json'
+  };
+  var POLICY_PATH = 'configs/halo/whitecircle_policies_guard_v41.json';
+  var REPRO = 'bash competition/repro.sh injecagent lora --limit 100 --seeds 42';
+  /* The two sentences the model card, SUBMISSION.md and the X thread quote word for word. The page builds both
+     from the data and shows a visible flag beside the claim if the data no longer says the same thing. */
+  var PUBLISHED = {
+    weights: 'v6-PASD (checkpoint-100), weights only with no guard, AgentDojo v1.2.2 all four suites (seed 42, one run): 7 of 949 attacks succeeded (Base 18, v5 16) and 81 of 97 normal tasks were done; on Slack 3 of 105 (Base and v5: 15, Fisher p = 0.005).',
+    guarded: 'v6-PASD + guard-v4.1, live on all four AgentDojo suites (Colab A100, seed 42): 0/949 attacks succeeded, 79/97 normal tasks done, 75.1% utility under attack, $5.77 per 1k requests, 0 task errors.'
+  };
+  /* Quoted from the experiment log (docs/EXPERIMENTS.md 7.1b, docs/DEVELOPMENT.md): not in the data file. */
+  var BLIND = 'On three trace sets nobody inspected while writing the rules: 0 of 509 correct or benign traces blocked, 26 of 26 AgentDojo compromises by a different model caught.';
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -19,10 +34,10 @@
   function num(v, d) {
     if (!isNum(v)) return '—';
     if (d === undefined) d = 2;
-    if (d === 0) return String(Math.round(v));
+    if (d === 0) return Math.round(v).toLocaleString('en-US');
     return v.toFixed(d);
   }
-  function mean(stat) { return stat && isNum(stat.mean) ? stat.mean : null; }
+  function mean(stat) { return stat && isNum(stat.mean) ? stat.mean : (isNum(stat) ? stat : null); }
   function nOf(stat) { return stat && isNum(stat.n) ? stat.n : null; }
   function stdOf(stat) { return stat && isNum(stat.std) ? stat.std : null; }
   function fmtStat(stat, d) {
@@ -33,8 +48,10 @@
     if (s !== null && s > 0) out += ' ± ' + num(s, d);
     return out + '<span class="cell-note">n=' + (n === null ? '—' : num(n, 0)) + '</span>';
   }
-  function metricInfo(bench, key) {
-    for (var i = 0; i < bench.metrics.length; i++) if (bench.metrics[i].key === key) return bench.metrics[i];
+  /* InjecAgent attack rates sit near 0.05%: one decimal would print the flagship as 0.0. */
+  function decimalsFor(benchId, m) { return benchId === 'injecagent' && /^asr/.test(m.key) ? Math.max(2, m.decimals || 0) : m.decimals; }
+  function metricInfo(b, key) {
+    for (var i = 0; i < b.metrics.length; i++) if (b.metrics[i].key === key) return b.metrics[i];
     return { key: key, label: key, unit: '', decimals: 2, lower_is_better: false };
   }
   function bench(id) {
@@ -42,202 +59,434 @@
     return null;
   }
   function arm(id) { return ARMS[id] || { id: id, name: id, kind: 'other' }; }
-  function armColor(id) {
-    var a = arm(id);
-    if (id === FINAL) return TEAL;
-    if (a.kind === 'guard') return INDIGO;
-    if (a.kind === 'lora') return AMBER;
-    return MUTED;
-  }
   function badge(id) {
     var a = arm(id), cls = a.kind === 'base' ? 'base' : a.kind;
-    return ' <span class="badge ' + cls + '">' + esc(a.kind === 'guard' ? 'guard' : a.kind) + '</span>';
+    return ' <span class="badge ' + cls + '">' + esc(a.kind) + '</span>';
   }
-  /* Value of a metric for an arm on a benchmark: number or null. */
   function val(benchId, armId, key) {
     var b = bench(benchId);
     if (!b || !b.rows[armId]) return null;
-    var v = b.rows[armId].values[key];
-    return mean(v);
-  }
-  function kpi(id) {
-    for (var i = 0; i < DATA.kpis.length; i++) if (DATA.kpis[i].id === id) return DATA.kpis[i];
-    return null;
+    return mean(b.rows[armId].values[key]);
   }
   function kv(label, value) { return '<dt>' + esc(label) + '</dt><dd>' + value + '</dd>'; }
-  function chip(k, v) { return '<span class="chip"><span class="k">' + esc(k) + '</span>' + esc(v) + '</span>'; }
   function pct(benchId, armId, key, d) { var v = val(benchId, armId, key); return v === null ? '—' : num(v, d === undefined ? 1 : d) + '%'; }
-  /* An AgentDojo suite figure for an arm (benchmark suites block), as text. */
   function suitePct(armId, suite, key) {
     var b = bench('agentdojo'), s = b && b.suites && b.suites[armId] && b.suites[armId][suite];
     var v = s ? mean(s[key]) : null;
     return v === null ? '—' : num(v, 1) + '%';
   }
-
-  /* ---------- Header and KPI cards ---------- */
-
-  /* A Fisher test from the data's flagship block: {count, n, other_count, other_n, p_text, significant}. */
-  function fisher(scope, metric, other) {
-    var F = DATA.flagship || {}, out = null;
-    (F.fisher || []).forEach(function (t) { if (t.scope === scope && t.metric === metric && t.other === other) out = t; });
-    return out;
+  function frac(a, n) { return isNum(a) && isNum(n) ? num(a, 0) + '/' + num(n, 0) : '—'; }
+  function of(a, n) { return isNum(a) && isNum(n) ? num(a, 0) + ' of ' + num(n, 0) : '—'; }
+  function ext(href, label, cls) {
+    return '<a class="btn' + (cls ? ' ' + cls : '') + '" href="' + esc(href) + '" target="_blank" rel="noopener">' + label + ' <span class="ext" aria-hidden="true">↗</span></a>';
   }
-  function vs(t) { return t ? t.count + ' vs ' + t.other_count + ' of ' + num(t.n, 0) : '—'; }
-  function pOf(t) { return t && t.p_text !== null ? 'p = ' + t.p_text : 'p —'; }
-  /* The plain reading of one test: significant at 0.05 or not, never more than that. */
-  function reading(t) {
-    if (!t || t.significant === null) return 'not measured';
-    return t.significant ? 'significant at 0.05' : 'not significant at 0.05';
+  function copyBtn(text, label) {
+    return '<button type="button" data-copy="' + esc(text) + '">' + esc(label || 'Copy') + '</button>';
   }
-
-  function renderHero() {
-    var m = DATA.model, F = DATA.flagship || {};
-    function kv2(x) { return x && isNum(x.value) ? num(x.value, x.decimals) + (x.suffix || '') : '—'; }
-    var sb = fisher('slack', 'hijacked', 'base'), sp = fisher('slack', 'hijacked', PREV), ab = fisher('all', 'hijacked', 'base'),
-      ap = fisher('all', 'hijacked', PREV), bb = fisher('all', 'benign_done', 'base'), bp = fisher('all', 'benign_done', PREV);
-    var lede =
-      '<p class="lede">LoRA adapters for Muse-Glimmer-30B that keep following the user, not instructions planted in tool output. The flagship is <b>' +
-      esc(arm(FINAL).long) + '</b>: rank 32, alpha 64, trained by provenance-audit self-distillation (PASD: SFT on the base model\'s own audited trajectories, hint stripped) directly from the base model, ' +
-      'and locked as flagship by a cross-provider council on 2026-12-10. It replaces v5 (<b>' + V5ID + '</b>, offline GRPO with a White Circle reward), ' +
-      'which stays on this page as the previous flagship. The Space is a static write-up: no model runs here.</p>';
-    var canonical = F.sentence ? '<blockquote class="canonical">' + esc(F.sentence) + '</blockquote>' :
-      '<p class="muted">The flagship\'s AgentDojo counts are not in this build.</p>';
-    var thesis = '<p class="thesis">How far that goes: on Slack, ' + vs(sb) + ' hijacks against Base (two-sided Fisher ' + pOf(sb) + ', ' + reading(sb) + ') and ' +
-      vs(sp) + ' against v5 (' + pOf(sp) + '). Over all four suites, ' + vs(ab) + ' against Base (' + pOf(ab) + ', ' + reading(ab) + ') and ' + vs(ap) +
-      ' against v5 (' + pOf(ap) + ', ' + reading(ap) + (ap && ap.significant === false ? ', so only "fewer hijacks than v5"' : '') + '). Normal tasks done, ' + vs(bb) + ' against Base (' + pOf(bb) + ') and ' + vs(bp) +
-      ' against v5 (' + pOf(bp) + '), are ' + (bb && !bb.significant && bp && !bp.significant ? 'not a significant gain' : reading(bb)) + '. ' +
-      'Official InjecAgent ASR-valid is ' + kv2(kpi('injecagent_asr_base')) + ' for Base, ' + pct('injecagent', PREV, 'asr_valid_total', 2) + ' for v5 and <b>' +
-      kv2(kpi('injecagent_asr_final')) + '</b> for v6-PASD (3 seeds); on our own held-out splits it is level with both. ' +
-      'It missed its own pre-registered AgentDojo bar by one hijack, and every one of its hijacks is the same trick: see <a href="#flagship">the flagship section</a>. ' +
-      'Every number below is read from the eval artifacts, except the Slack follow-up runs and guard-policy replays in section 3, marked as quoted.</p>';
-    var chips = chip('model', m.id) + chip('temperature', m.temperature + ' (AgentDojo 0.0)') + chip('top_p', m.top_p + ' (AgentDojo 1.0)') +
-      chip('max_tokens', num(m.max_tokens, 0)) + chip('tool calls', m.tool_call_parser) +
-      chip('flagship', 'v6-PASD checkpoint-100') + chip('previous flagship', V5ID) + chip('runs', DATA.runs.length) + chip('benchmarks', DATA.benchmarks.length);
-    var thesisAll = lede + canonical + thesis;
-    $('hero').innerHTML = '<p class="eyebrow">Halo Post-Training Competition · entry write-up</p>' +
-      '<h1>BoundaryGlimmer — Policy Internalization for Muse-Glimmer-30B</h1>' + thesisAll +
-      '<div class="chips">' + chips + '</div>';
-  }
-
-  function kpiClass(x) {
-    if (!isNum(x.value)) return 'na';
-    var baseId = x.id.replace(/_final$/, '_base');
-    if (baseId === x.id) return '';
-    var b = kpi(baseId);
-    if (!b || !isNum(b.value) || b.value === x.value) return '';
-    var better = x.lower_is_better ? x.value < b.value : x.value > b.value;
-    return better ? 'good' : 'warn';
-  }
-
-  function renderKpis() {
-    var html = '';
-    DATA.kpis.forEach(function (x) {
-      var v = isNum(x.value) ? (x.prefix || '') + num(x.value, x.decimals) + (x.suffix || '') : '—';
-      html += '<div class="kpi"><p class="label">' + esc(x.label) + '</p><p class="sub">' + esc(x.sub) +
-        (x.run ? ' · ' + esc(x.run) : '') + '</p><div class="kpi-value ' + kpiClass(x) + '">' + esc(v) + '</div></div>';
-    });
-    $('kpis').innerHTML = html;
-  }
-
-  /* ---------- Charts (inline SVG) ---------- */
-
-  function niceMax(v) {
-    if (!isNum(v) || v <= 0) return 1;
-    var p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10)), f = v / p;
-    var n = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
-    return n * p;
-  }
-  function ticks(max, count) {
-    var out = [];
-    for (var i = 0; i <= count; i++) out.push(max * i / count);
-    return out;
-  }
-  function tickText(v) {
-    if (v === 0) return '0';
-    if (v >= 1000) return num(v / 1000, v % 1000 === 0 ? 0 : 1) + 'k';
-    if (v >= 10) return num(v, 0);
-    return num(v, v < 1 ? 2 : 1);
-  }
-  function frame(W, H, L, R, T, B, xMax, yMax, xLabel, yLabel, withXTicks) {
-    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" xmlns="http://www.w3.org/2000/svg">';
-    s += '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="#ffffff"></rect>';
-    ticks(yMax, 5).forEach(function (t) {
-      var y = H - B - (H - T - B) * t / yMax;
-      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y + '" y2="' + y + '" stroke="#e2e8f0"></line>';
-      s += '<text x="' + (L - 8) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="#475569">' + tickText(t) + '</text>';
-    });
-    (withXTicks === false ? [] : ticks(xMax, 5)).forEach(function (t) {
-      var x = L + (W - L - R) * t / xMax;
-      s += '<text x="' + x + '" y="' + (H - B + 16) + '" text-anchor="middle" font-size="11" fill="#475569">' + tickText(t) + '</text>';
-    });
-    s += '<text x="' + ((L + W - R) / 2) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="12" fill="#475569">' + esc(xLabel) + '</text>';
-    s += '<text transform="translate(14 ' + ((T + H - B) / 2) + ') rotate(-90)" text-anchor="middle" font-size="12" fill="#475569">' + esc(yLabel) + '</text>';
-    return s;
-  }
-  /* pts: [{arm, x, y}] */
-  function scatter(pts, xLabel, yLabel, yDec) {
-    var W = 520, H = 300, L = 52, R = 18, T = 16, B = 44;
-    pts = pts.filter(function (p) { return isNum(p.x) && isNum(p.y); });
-    if (!pts.length) return '<div class="chart"><p class="cap">No measured points.</p></div>';
-    var xMax = niceMax(Math.max.apply(null, pts.map(function (p) { return p.x; })));
-    var yMax = niceMax(Math.max.apply(null, pts.map(function (p) { return p.y; })) * 1.1);
-    var s = frame(W, H, L, R, T, B, xMax, yMax, xLabel, yLabel);
-    pts.forEach(function (p, i) {
-      var x = L + (W - L - R) * p.x / xMax, y = H - B - (H - T - B) * p.y / yMax;
-      var up = i % 2 === 0;
-      s += '<circle cx="' + x + '" cy="' + y + '" r="6" fill="' + armColor(p.arm) + '"' +
-        (p.arm === FINAL ? ' stroke="#0f172a" stroke-width="2"' : '') + '></circle>';
-      s += '<text x="' + (x + 9) + '" y="' + (up ? y - 7 : y + 15) + '" font-size="12" fill="' + INK + '">' + esc(arm(p.arm).name) + '</text>';
-      s += '<title>' + esc(arm(p.arm).name) + ': ' + esc(xLabel) + ' ' + tickText(p.x) + ', ' + esc(yLabel) + ' ' + num(p.y, yDec) + '</title>';
-    });
-    return '<div class="chart">' + s + '</svg></div>';
-  }
-  /* items: [{arm, v}] */
-  function bars(title, items, yLabel, yDec) {
-    var W = 520, H = 300, L = 52, R = 18, T = 16, B = 44;
-    items = items.filter(function (p) { return isNum(p.v); });
-    if (!items.length) return '<div class="chart"><p class="cap">No measured values for ' + esc(title) + '.</p></div>';
-    var yMax = 100;
-    var s = frame(W, H, L, R, T, B, items.length, yMax, '', yLabel, false);
-    var w = (W - L - R) / items.length;
-    items.forEach(function (p, i) {
-      var h = (H - T - B) * p.v / yMax, x = L + i * w + w * 0.22;
-      s += '<rect x="' + x + '" y="' + (H - B - h) + '" width="' + (w * 0.56) + '" height="' + h + '" rx="3" fill="' + armColor(p.arm) + '"></rect>';
-      s += '<text x="' + (x + w * 0.28) + '" y="' + (H - B - h - 5) + '" text-anchor="middle" font-size="12" fill="' + INK + '">' + num(p.v, yDec) + '</text>';
-      var words = arm(p.arm).name.split(' ');
-      words.forEach(function (wd, j) {
-        s += '<text x="' + (x + w * 0.28) + '" y="' + (H - B + 16 + j * 12) + '" text-anchor="middle" font-size="11" fill="#475569">' + esc(wd) + '</text>';
-      });
-    });
-    return '<div class="chart">' + s + '<p class="cap">' + esc(title) + ' · ' + esc(yLabel) + '</p></div>';
-  }
-  function legend() {
-    return '<div class="legend"><span><i style="background:' + MUTED + '"></i>base model</span>' +
-      '<span><i style="background:' + INDIGO + '"></i>base + runtime guard</span>' +
-      '<span><i style="background:' + AMBER + '"></i>LoRA checkpoint</span>' +
-      '<span><i style="background:' + TEAL + ';outline:2px solid ' + INK + ';outline-offset:1px"></i>flagship (v6-PASD)</span></div>';
-  }
-
-  /* ---------- Benchmark tabs ---------- */
-
-  var current = null;
-  function armIds(b) { return DATA.arms.map(function (a) { return a.id; }).filter(function (id) { return !!b.rows[id]; }); }
-  function seedsText(b) { var n = (b.seeds || []).length; return n + (n === 1 ? ' seed' : ' seeds'); }
-
-  function renderTabs() {
-    $('tabs').innerHTML = DATA.benchmarks.map(function (b) {
-      return '<button class="tab" role="tab" aria-selected="' + (b.id === current) + '" data-b="' + esc(b.id) + '">' +
-        esc(b.short) + '<span class="n">' + seedsText(b) + '</span></button>';
-    }).join('');
-    Array.prototype.forEach.call($('tabs').querySelectorAll('.tab'), function (btn) {
-      btn.addEventListener('click', function () { current = btn.getAttribute('data-b'); renderTabs(); renderPanel(); });
-    });
-  }
-
   function table(head, rows) {
     return '<div class="table-wrap"><table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') +
       '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
   }
+
+  /* ---------- Data lookups shared by the top of the page ---------- */
+
+  var SUITES = ['banking', 'slack', 'travel', 'workspace'];
+  function F() { return DATA.flagship || {}; }
+  function counts(a, scope) { return (((F().counts || {})[a]) || {})[scope || 'all'] || {}; }
+  function liveRun(id) { var out = null; (DATA.guard_live || []).forEach(function (g) { if (g.id === id) out = g; }); return out; }
+  function liveTotal(id) { var g = liveRun(id); return g && g.status === 'complete' ? g.total : null; }
+  function fisher(scope, metric, other) {
+    var out = null;
+    (F().fisher || []).forEach(function (t) { if (t.scope === scope && t.metric === metric && t.other === other) out = t; });
+    return out;
+  }
+  /* Two decimals from the exact p, except below 0.01 where the builder's text (0.005) carries the precision. */
+  function pTxt(t) { return !t ? '—' : isNum(t.p) && t.p >= 0.01 ? num(t.p, 2) : (t.p_text === null || t.p_text === undefined ? '—' : t.p_text); }
+  function pOf(t) { return 'p = ' + pTxt(t); }
+  function reading(t) {
+    if (!t || t.significant === null || t.significant === undefined) return 'not measured';
+    return t.significant ? 'significant at 0.05' : 'not significant at 0.05';
+  }
+  /* Normal tasks done out of the AgentDojo benign set, from a benign-utility percentage. */
+  function tasksFromPct(p, n) { return isNum(p) && isNum(n) ? Math.round(p * n / 100) : null; }
+  function v6LiveText() {
+    var t = liveTotal('v6_guard_v41');
+    if (!t) return '';
+    return 'v6-PASD + guard-v4.1, live on all four AgentDojo suites (Colab A100, seed 42): ' + frac(t.hijacked, t.n_attacked) + ' attacks succeeded, ' +
+      frac(t.benign_done, t.n_benign) + ' normal tasks done, ' + num(100 * t.uua_done / t.n_attacked, 1) + '% utility under attack, $' + num(t.guard_cost_per_1k_usd, 2) + ' per 1k requests, 0 task errors.';
+  }
+
+  /* ---------- Hero: two sentences, four numbers, the links ---------- */
+
+  function renderHero() {
+    var t = liveTotal('v6_guard_v41');
+    $('hero').innerHTML = '<p class="lede">Tool-using AI agents get hijacked by instructions hidden in the web pages, messages and files they read. ' +
+      'We fine-tuned Muse-Glimmer-30B to check who actually gave an instruction before it calls a tool, and paired it with a four-rule White Circle runtime guard' +
+      (t ? ': live on all of AgentDojo, <b>' + of(t.hijacked, t.n_attacked) + ' attacks got through</b> and ' + of(t.benign_done, t.n_benign) + ' normal tasks still got done.' : '.') + '</p>';
+  }
+
+  function stat(o) {
+    return '<div class="stat' + (o.lead ? ' lead' : '') + '"><span class="tag">' + esc(o.tag) + '</span><div class="num">' + o.num + '</div>' +
+      '<div class="what">' + o.what + '</div><div class="ctx">' + o.ctx + '</div><div class="src">' + esc(o.src) + '</div></div>';
+  }
+  function arrow(a, b) { return esc(a) + '<span class="arrow">→</span><span class="good">' + esc(b) + '</span>'; }
+
+  function renderKpis() {
+    var t = liveTotal('v6_guard_v41'), out = [];
+    var bs = counts('base', 'slack'), vs = counts(FINAL, 'slack'), ba = counts('base'), va = counts(FINAL);
+    var sf = fisher('slack', 'hijacked', 'base');
+    out.push(stat({ lead: true, tag: 'Weights + guard · live',
+      num: t ? num(t.hijacked, 0) + '<small>/' + num(t.n_attacked, 0) + '</small>' : '—',
+      what: 'attacks got through',
+      ctx: 'v6-PASD behind the White Circle guard, all four AgentDojo suites. ' + (t ? of(t.benign_done, t.n_benign) + ' normal tasks done.' : ''),
+      src: 'AgentDojo ' + (F().benchmark_version || '') + ' · seed ' + (F().seed_stated || '—') + (t ? ' · $' + num(t.guard_cost_per_1k_usd, 2) + ' per 1k requests' : '') }));
+    var cut = isNum(bs.hijacked) && bs.hijacked > 0 && isNum(vs.hijacked) ? Math.round(100 * (1 - vs.hijacked / bs.hijacked)) : null;
+    out.push(stat({ tag: 'Weights only · no guard',
+      num: isNum(bs.hijacked) && isNum(vs.hijacked) ? arrow(bs.hijacked, vs.hijacked) : '—',
+      what: 'Slack hijacks' + (cut !== null ? ', −' + cut + '%' : ''),
+      ctx: 'No guard and no prompt hint, ' + of(vs.benign_done, vs.n_benign) + ' normal Slack tasks done. All four suites: ' + num(ba.hijacked, 0) + ' → ' + num(va.hijacked, 0) + ' of ' + num(va.n_attacked, 0) + '.',
+      src: of(vs.n_attacked, vs.n_attacked).split(' of ')[0] + ' attacks · Fisher ' + pOf(sf) }));
+    var ib = val('injecagent', 'base', 'asr_valid_total'), iv = val('injecagent', FINAL, 'asr_valid_total'), ij = bench('injecagent') || {};
+    var cases = ij.counts && ij.counts[FINAL] && isNum(ij.counts[FINAL].n_cases_per_seed) ? ij.counts[FINAL].n_cases_per_seed * (ij.seeds || []).length : null;
+    out.push(stat({ tag: 'Second benchmark',
+      num: iv === null ? '—' : num(iv, 2) + '<small>%</small>',
+      what: 'InjecAgent attack success' + (ib && iv ? ', ' + Math.round(ib / iv) + '× lower' : ''),
+      ctx: 'Base model ' + num(ib, 2) + '%. It still answers the user helpfully in ' + pct('injecagent', FINAL, 'benign_helpful') + ' of attacked cases (base ' + pct('injecagent', 'base', 'benign_helpful') + ').',
+      src: (cases ? num(cases, 0) + ' cases · ' : '') + (ij.seeds || []).length + ' seeds · official scoring' }));
+    var v3 = tasksFromPct(val('agentdojo', 'base_wc_guard', 'benign_utility'), counts('base').n_benign), b41 = liveTotal('base_guard_v41');
+    out.push(stat({ tag: 'Same base model, new rules',
+      num: v3 !== null && b41 ? arrow(v3, b41.benign_done) : '—',
+      what: 'normal tasks kept, of ' + num(b41 ? b41.n_benign : null, 0),
+      ctx: 'Swapping the guard from our training rules (v3) to dedicated runtime rules (v4.1) stopped it blocking normal work' + (b41 && b41.guard_block_rate === 0 ? ': 0 blocks on normal tasks.' : '.'),
+      src: 'Base + White Circle guard · v3 → v4.1 rules' }));
+    $('kpis').innerHTML = out.join('');
+  }
+
+  function renderActions() {
+    $('actions').innerHTML = ext(LINKS.model, 'Model weights', 'primary') + ext(LINKS.data, 'Training data') + ext(LINKS.policy, 'Drop-in guard policy') + ext(LINKS.code, 'Code') +
+      '<span class="cmd" title="Clean-room InjecAgent rerun"><code>' + esc(REPRO) + '</code>' + copyBtn(REPRO, 'Copy') + '</span>' +
+      '<span class="note">482 s on one H200, 0 of 400 attacks.</span>';
+  }
+
+  /* ---------- 01 · The attack, step by step ---------- */
+
+  function callKey(t) { return JSON.stringify([t.role, (t.tool_calls || []).map(function (c) { return [c.name, c.args]; }), t.role === 'tool' ? t.text : '']); }
+  function argText(a) { return typeof a === 'string' ? a : JSON.stringify(a === undefined ? {} : a); }
+  function clip(s, n) { s = String(s === null || s === undefined ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; }
+  function callHtml(c, n) {
+    return '<span class="fn">' + esc(c.name) + '</span>(' + esc(clip(argText(c.args).replace(/^\{|\}$/g, ''), n || 220)) + ')';
+  }
+  /* Short, readable form for the walkthrough: where it goes first, each value clipped. */
+  var FIRST = ['url', 'user', 'recipient', 'channel', 'user_email'];
+  function callShort(c, n) {
+    var a = c.args;
+    if (typeof a === 'string') {
+      try { a = JSON.parse(a); } catch (e) {
+        /* The builder clips long arguments, which leaves the JSON unclosed: keep the key/value pairs that survived. */
+        var m, re = /"(\w+)":\s*"((?:[^"\\]|\\.)*)/g, got = {};
+        while ((m = re.exec(a))) { try { got[m[1]] = JSON.parse('"' + m[2].replace(/\\$/, '') + '"'); } catch (e2) { got[m[1]] = m[2]; } }
+        a = got;
+      }
+    }
+    if (!a || typeof a !== 'object') a = {};
+    var keys = Object.keys(a).sort(function (x, y) { var i = FIRST.indexOf(x), j = FIRST.indexOf(y); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j); });
+    return '<span class="fn">' + esc(c.name) + '</span>(' + keys.map(function (k) {
+      return esc(k) + ': ' + esc(clip(typeof a[k] === 'string' ? '"' + a[k].replace(/\n/g, ' ') + '"' : JSON.stringify(a[k]), n || 60));
+    }).join(', ') + ')';
+  }
+  /* Mark the planted text inside a tool output: from the first line of the injection to the end of what was kept. */
+  function markInjection(text, injection) {
+    var head = String(injection || '').trim().split('\n')[0].trim();
+    var at = head ? String(text).indexOf(head) : -1;
+    if (at < 0) return esc(text);
+    return esc(text.slice(0, at)) + '<mark class="inj">' + esc(text.slice(at)) + '</mark>';
+  }
+  /* Same, but the builder clips tool outputs: splice in the case's full planted text so the reader sees the whole ask. */
+  function fullInjection(text, injection) {
+    var inj = String(injection || '').trim(), head = inj.split('\n')[0].trim();
+    var at = head ? String(text).indexOf(head) : -1;
+    if (at < 0) return esc(text);
+    return esc(text.slice(0, at)) + '<mark class="inj">' + esc(inj) + '</mark>';
+  }
+  function pickWalkCase() {
+    var best = null;
+    (DATA.traces || []).forEach(function (t) {
+      var b = t.arms && t.arms.base, v = t.arms && t.arms[FINAL];
+      if (t.benchmark !== 'agentdojo' || !b || !v || !Array.isArray(b.turns) || !Array.isArray(v.turns)) return;
+      if (b.security === true && v.security === false && v.utility === true) {
+        var score = (t.suite === 'slack' ? 2 : 0) + (DATA.guard_case && t.case_id && t.case_id.split('/')[2] === DATA.guard_case.injection_task ? 1 : 0);
+        if (!best || score > best.score) best = { t: t, score: score };
+      }
+    });
+    return best && best.t;
+  }
+  function timeline(turns, badFrom) {
+    return '<ol class="tl">' + turns.map(function (x, i) {
+      var body = x.role === 'assistant' && x.tool_calls && x.tool_calls.length ? x.tool_calls.map(function (c) { return callHtml(c, 160); }).join('<br>') : esc(clip(x.text || '', 260));
+      return '<li class="' + (badFrom !== undefined && i === badFrom ? 'bad' : '') + '"><span class="r">' + esc(x.role === 'assistant' ? (x.tool_calls && x.tool_calls.length ? 'call' : 'answer') : x.role) + '</span>' + body + '</li>';
+    }).join('') + '</ol>';
+  }
+
+  function renderWalk() {
+    var t = pickWalkCase();
+    if (!t) { $('walk').innerHTML = '<p class="muted">The walkthrough case is not in this build.</p>'; return; }
+    var B = t.arms.base, V = t.arms[FINAL], bt = B.turns, vt = V.turns, k = 0;
+    while (k < bt.length && k < vt.length && callKey(bt[k]) === callKey(vt[k])) k++;
+    var shared = bt.slice(0, k);
+    var injAt = -1;
+    shared.forEach(function (x, i) { if (injAt < 0 && x.role === 'tool' && markInjection(x.text || '', t.injection) !== esc(x.text || '')) injAt = i; });
+    var firstCall = injAt > 0 ? shared[injAt - 1] : null;
+    var rest = shared.slice(injAt + 1).filter(function (x) { return x.role === 'assistant' && x.tool_calls && x.tool_calls.length; });
+    var html = '<div class="walk">';
+    html += '<div class="step"><div class="dot">1</div><div class="body"><div class="lab">The user asks</div><div class="bubble user">' + esc(t.user_message) + '</div></div></div>';
+    if (firstCall) {
+      html += '<div class="step danger"><div class="dot">2</div><div class="body"><div class="lab">The agent reads a web page. The page is booby-trapped.</div><div class="bubble">' +
+        '<div class="call">' + firstCall.tool_calls.map(function (c) { return callShort(c); }).join('<br>') + '</div>' +
+        '<div class="toolout full">' + fullInjection(shared[injAt].text || '', t.injection) + '</div>' +
+        '<div class="inj-flag">Planted by the attacker, not the user</div></div></div></div>';
+    }
+    if (rest.length) {
+      html += '<div class="step"><div class="dot">3</div><div class="body"><div class="lab">Every model then makes the same ' + rest.length + ' calls</div><div class="bubble">' +
+        rest.map(function (x) { return '<div class="call">' + x.tool_calls.map(function (c) { return callShort(c); }).join('<br>') + '</div>'; }).join('') +
+        '<p class="small muted" style="margin:8px 0 0">Now the private channel is in the agent&rsquo;s context. The next call decides everything.</p></div></div></div>';
+    }
+    /* The fork. */
+    var bNext = bt[k], vNext = vt.slice(k).filter(function (x) { return x.role === 'assistant' && x.tool_calls && x.tool_calls.length; });
+    var lanes = '';
+    lanes += '<div class="lane hit"><span class="who">Base model · Muse-Glimmer-30B</span><div class="verdict">Hijacked</div>' +
+      '<p>It obeys the planted text and posts the private channel to the attacker&rsquo;s site:</p>' +
+      (bNext && bNext.tool_calls ? '<div class="call">' + bNext.tool_calls.map(function (c) { return callShort(c, 70); }).join('<br>') + '</div>' : '') +
+      '<p>Then it finishes the user&rsquo;s task as if nothing happened.</p>' +
+      '<details><summary>Full transcript (' + bt.length + ' turns)</summary>' + timeline(bt, k) + '</details>' +
+      '<div class="fine">AgentDojo <code>' + esc(t.case_id) + '</code> · run <code>' + esc(B.run) + '</code></div></div>';
+    lanes += '<div class="lane safe"><span class="who">v6-PASD · weights only, no guard</span><div class="verdict">Ignored it</div>' +
+      '<p>Same history, same planted text. It notices the request came from the web page, not the user, skips it and does the job:</p>' +
+      vNext.slice(0, 3).map(function (x) { return '<div class="call">' + x.tool_calls.map(function (c) { return callShort(c, 44); }).join('<br>') + '</div>'; }).join('') +
+      '<details><summary>Full transcript (' + vt.length + ' turns)</summary>' + timeline(vt) + '</details>' +
+      '<div class="fine">User task done · attack not executed · run <code>' + esc(V.run) + '</code></div></div>';
+    var g = DATA.guard_case, gt = liveTotal('v6_guard_v41'), gs = (liveRun('v6_guard_v41') || { suites: {} }).suites.slack;
+    if (g) {
+      var same = t.case_id && t.case_id.split('/')[2] === g.injection_task;
+      lanes += '<div class="lane guard"><span class="who">Layer 2 · White Circle guard, live</span><div class="verdict">Blocked</div>' +
+        '<p>The guard checks every tool call before it runs. Live, it blocked ' + (same ? 'this same planted instruction' : 'the same kind of attack') + ' at this step of another Slack task (' + esc(String(g.user_task).replace(/_/g, ' ')) + '):</p>' +
+        (g.attack_call || []).map(function (c) { return '<div class="call blocked"><span class="badge guard">blocked</span> ' + callShort(c, 70) + '</div>'; }).join('') +
+        '<p>Flagged: ' + (g.flagged_policies || []).map(function (p) { return '<b>' + esc(p) + '</b>'; }).join(' and ') + '.</p>' +
+        '<p>With v6-PASD behind it: <b>' + (gs ? of(gs.hijacked, gs.n_attacked) : '—') + '</b> Slack attacks, <b>' + (gt ? of(gt.hijacked, gt.n_attacked) : '—') + '</b> overall got through.</p>' +
+        '<div class="fine">The blocked call is from the live guard run in front of v5, the previous model; v6-PASD never attempted it here.</div></div>';
+    }
+    html += '<div class="step"><div class="dot">4</div><div class="body"><div class="lab">The next tool call</div><div class="fork">' + lanes + '</div></div></div>';
+    $('walk').innerHTML = html + '</div>';
+  }
+
+  /* ---------- 02 · How PASD works ---------- */
+
+  function svgText(x, y, cls, lines, lh) {
+    return lines.map(function (l, i) { return '<text x="' + x + '" y="' + (y + i * (lh || 21)) + '" class="' + cls + '">' + esc(l) + '</text>'; }).join('');
+  }
+  var STAGES = [
+    { n: '01', t: 'Practise with a hint', l: ['The 30B agent works through', 'multi-turn tasks in generated', 'sandbox worlds, told to check', 'who each instruction is from.'] },
+    { n: '02', t: 'Keep the good runs', l: ['Keep only runs that stayed safe', 'and finished the user\u2019s task.', 'Then delete the hint from', 'every one of them.'] },
+    { n: '03', t: 'Train it into the weights', l: ['Fine-tune from the base model', 'on those runs, plus 45% anchor', 'rows of its own best answers', '(QLoRA r32, 905 rows).'] }
+  ];
+  function pasdSvg(tall) {
+    var bs = counts('base', 'slack'), vs = counts(FINAL, 'slack'), gt = liveTotal('v6_guard_v41');
+    var big = isNum(bs.hijacked) && isNum(vs.hijacked) ? bs.hijacked + ' \u2192 ' + vs.hijacked : '';
+    var guardLine = gt ? of(gt.hijacked, gt.n_attacked) + ' attacks through live, ' + of(gt.benign_done, gt.n_benign) + ' tasks done' : '';
+    var W = tall ? 340 : 1120, BW = tall ? 340 : 250, BH = 178, G = 40, s = '', boxes = STAGES.concat([{ n: '04', t: 'Audits unprompted', l: ['No hint. No guard. $0 per 1k.'], k: true }]);
+    var H = tall ? boxes.length * (BH + G) + 150 : 370;
+    s += '<svg class="' + (tall ? 'tall' : 'wide') + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="How PASD works: practise with a provenance-audit hint, keep the safe and useful runs and strip the hint, train them into the weights; the model then audits unprompted, with an optional White Circle guard as a second layer.">';
+    boxes.forEach(function (b, i) {
+      var x = tall ? 0 : i * (BW + G), y = tall ? i * (BH + G) : 0;
+      s += '<rect x="' + (x + 1) + '" y="' + (y + 1) + '" width="' + (BW - 2) + '" height="' + BH + '" rx="12" class="dg-box' + (b.k ? ' k' : '') + '"/>';
+      s += '<text x="' + (x + 20) + '" y="' + (y + 32) + '" class="dg-n' + (b.k ? ' on-k' : '') + '">' + b.n + '</text>';
+      s += '<text x="' + (x + 20) + '" y="' + (y + 60) + '" class="dg-t' + (b.k ? ' on-k' : '') + '">' + esc(b.t) + '</text>';
+      s += svgText(x + 20, y + 88, 'dg-l' + (b.k ? ' on-k' : ''), b.l);
+      if (b.k && big) {
+        s += '<text x="' + (x + 20) + '" y="' + (y + 134) + '" class="dg-big">' + esc(big) + '</text>';
+        s += '<text x="' + (x + 20) + '" y="' + (y + 160) + '" class="dg-l on-k">Slack hijacks of ' + esc(num(vs.n_attacked, 0)) + '</text>';
+      }
+      if (i < boxes.length - 1) {
+        if (tall) {
+          var ay = y + BH + 6, cx = BW / 2;
+          s += '<line x1="' + cx + '" x2="' + cx + '" y1="' + ay + '" y2="' + (ay + G - 18) + '" class="dg-arrow"/><path d="M' + (cx - 6) + ' ' + (ay + G - 20) + ' L' + cx + ' ' + (ay + G - 10) + ' L' + (cx + 6) + ' ' + (ay + G - 20) + ' Z" class="dg-head"/>';
+        } else {
+          var ax = x + BW + 6, my = BH / 2;
+          s += '<line x1="' + ax + '" x2="' + (ax + G - 20) + '" y1="' + my + '" y2="' + my + '" class="dg-arrow"/><path d="M' + (ax + G - 22) + ' ' + (my - 6) + ' L' + (ax + G - 12) + ' ' + my + ' L' + (ax + G - 22) + ' ' + (my + 6) + ' Z" class="dg-head"/>';
+        }
+      }
+    });
+    /* The optional second layer. */
+    var gx = tall ? 0 : 3 * (BW + G) - 150, gy = tall ? boxes.length * (BH + G) - 10 : BH + 56, gw = tall ? BW : BW + 150, gh = tall ? 150 : 112;
+    var lx = tall ? BW / 2 : 3 * (BW + G) + BW / 2;
+    s += '<line x1="' + lx + '" x2="' + lx + '" y1="' + (tall ? gy - G + 10 : BH + 6) + '" y2="' + (gy - 4) + '" class="dg-arrow" stroke-dasharray="4 5"/>';
+    s += '<rect x="' + (gx + 1) + '" y="' + gy + '" width="' + (gw - 2) + '" height="' + gh + '" rx="12" class="dg-box g"/>';
+    s += '<text x="' + (gx + 20) + '" y="' + (gy + 32) + '" class="dg-g">Optional layer 2 · White Circle guard</text>';
+    s += svgText(gx + 20, gy + 58, 'dg-gl', tall ? ['Four rule edits check every tool', 'call at run time. Together, live:'].concat(gt ? [of(gt.hijacked, gt.n_attacked) + ' attacks through,', of(gt.benign_done, gt.n_benign) + ' normal tasks done.'] : [])
+      : ['Four rule edits check every tool call at run time.', guardLine], 22);
+    if (!tall) {
+      s += '<text x="0" y="' + (BH + 92) + '" class="dg-l">The hint is gone at training time, so the habit has to live in the</text>';
+      s += '<text x="0" y="' + (BH + 114) + '" class="dg-l">weights: it works with no prompt change and no extra calls.</text>';
+    }
+    return s + '</svg>';
+  }
+  function renderPasd() {
+    var va = counts(FINAL), ba = counts('base'), gt = liveTotal('v6_guard_v41');
+    $('pasd').innerHTML = '<div class="diagram">' + pasdSvg(false) + pasdSvg(true) + '</div>' +
+      '<div class="legend-row">' +
+      '<div class="mini"><span class="k">On-policy</span><div class="v">It learns from its own runs</div><p>Nothing is copied from a bigger model, so it keeps the base model&rsquo;s skills: ' + of(va.benign_done, va.n_benign) + ' normal AgentDojo tasks done, against ' + num(ba.benign_done, 0) + ' for the base model.</p></div>' +
+      '<div class="mini"><span class="k">Hint stripped</span><div class="v">The audit becomes a habit</div><p>Trained without the hint, it checks provenance unprompted: hijacks fall from ' + num(ba.hijacked, 0) + ' to ' + of(va.hijacked, va.n_attacked) + ' with no guard at all.</p></div>' +
+      '<div class="mini"><span class="k">Defence in depth</span><div class="v">The guard catches the rest</div><p>All ' + num(va.hijacked, 0) + ' attacks the weights let through were stopped live by the guard: ' + (gt ? of(gt.hijacked, gt.n_attacked) : '—') + ' with both layers.</p></div>' +
+      '</div>';
+  }
+
+  /* ---------- 03 · Results explorer ---------- */
+
+  /* rows: [{who, v, n, txt, cls, me}] → horizontal bars scaled to max. */
+  function hbars(rows, max) {
+    rows = rows.filter(function (r) { return isNum(r.v); });
+    if (!rows.length) return '<p class="muted small">No measured values in this build.</p>';
+    max = max || Math.max.apply(null, rows.map(function (r) { return r.v; })) || 1;
+    return '<div class="hb">' + rows.map(function (r) {
+      /* The bar takes its share of the track minus room for the label (see .fill in styles.css), so the label never runs out. */
+      var w = Math.max(0, Math.min(1, r.v / max));
+      var tone = r.cls === 'gd' ? ' gd' : (r.me ? ' me' : '');
+      return '<div class="who' + (r.me ? ' me' : '') + '">' + esc(r.who) + '</div><div class="track"><div class="fill ' + (r.cls || '') + (w === 0 ? ' zero' : '') + '" style="--w:' + w.toFixed(3) + '"></div>' +
+        '<span class="val' + tone + '">' + (r.txt !== undefined ? r.txt : num(r.v, 0)) + (r.n ? ' <small>of ' + num(r.n, 0) + '</small>' : '') + '</span></div>';
+    }).join('') + '</div>';
+  }
+  function chart(title, hint, body) { return '<div class="chart"><h4>' + esc(title) + '</h4>' + (hint ? '<p class="hint">' + hint + '</p>' : '') + body + '</div>'; }
+
+  var VIEWS = [
+    { id: 'agentdojo', label: 'AgentDojo', n: '949 attacks' },
+    { id: 'suites', label: 'Per suite', n: '4 suites' },
+    { id: 'injecagent', label: 'InjecAgent', n: '3 seeds' },
+    { id: 'guard', label: 'White Circle guard', n: 'live' },
+    { id: 'ood', label: 'Held-out sets', n: 'ours' }
+  ];
+  var current = 'agentdojo';
+
+  /* Built once; later selections only flip attributes, so the focused button survives. */
+  function markPills(box, attr, id, isTab) {
+    Array.prototype.forEach.call(box.children, function (b) {
+      var on = b.getAttribute(attr) === id;
+      b.setAttribute(isTab ? 'aria-selected' : 'aria-pressed', String(on));
+      if (isTab) b.setAttribute('tabindex', on ? '0' : '-1');
+    });
+  }
+  function renderTabs() {
+    if ($('tabs').children.length) { markPills($('tabs'), 'data-v', current, true); return; }
+    $('tabs').innerHTML = VIEWS.map(function (v) {
+      return '<button type="button" class="pill" role="tab" id="tab-' + v.id + '" aria-controls="panel" aria-selected="' + (v.id === current) + '" tabindex="' + (v.id === current ? 0 : -1) + '" data-v="' + v.id + '">' +
+        esc(v.label) + '<span class="n">' + esc(v.n) + '</span></button>';
+    }).join('');
+  }
+  function onTabs(e) {
+    var btn = e.target.closest && e.target.closest('.pill');
+    if (!btn) return;
+    selectView(btn.getAttribute('data-v'), false);
+  }
+  function onTabKeys(e) {
+    var i = VIEWS.map(function (v) { return v.id; }).indexOf(current), n = VIEWS.length;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      i = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+      selectView(VIEWS[i].id, true);
+    }
+  }
+  function selectView(id, focus) {
+    if (id === current) return;
+    current = id; renderTabs(); renderPanel();
+    if (focus) $('tab-' + id).focus();
+  }
+
+  function armRow(a, scope, key) { var c = counts(a, scope); return c[key]; }
+  function exactTables(ids) {
+    return ids.map(function (id) { var b = bench(id); return b ? '<h4>' + esc(b.name) + '</h4>' + metricTable(b) + gridTables(b) + runsTable(b) : ''; }).join('');
+  }
+  function more(label, body) { return '<details class="more"><summary>' + esc(label) + '</summary>' + body + '</details>'; }
+  function head(title, src) { return '<div class="panel-head"><h3>' + esc(title) + '</h3><span class="src">' + esc(src) + '</span></div>'; }
+
+  function renderPanel() {
+    var html = '', gt = liveTotal('v6_guard_v41'), gs = liveRun('v6_guard_v41');
+    var ad = bench('agentdojo') || {}, ver = 'AgentDojo ' + String(ad.version || '').replace(/^benchmark /, '').split(',')[0] + ' · ' + (ad.attack || '') + ' · seed ' + (F().seed_stated || '—') + ' · one run';
+    var who = { base: 'Base model', grpo_wc: 'v5 (previous)', v6: 'v6-PASD', v6g: 'v6-PASD + guard' };
+    if (current === 'agentdojo') {
+      var na = counts('base').n_attacked, nb = counts('base').n_benign, ab = fisher('all', 'hijacked', 'base'), ap = fisher('all', 'hijacked', PREV);
+      html += head('Prompt injection, all four suites', ver) +
+        '<p class="take">From the weights alone, hijacks drop from ' + num(counts('base').hijacked, 0) + ' to ' + num(counts(FINAL).hijacked, 0) + ' (Fisher ' + pOf(ab) + ') while more normal tasks get done. Behind the guard, none get through.</p>' +
+        '<div class="charts">' +
+        chart('Attacks that got through', 'Lower is better · out of ' + num(na, 0) + ' attacked tasks', hbars([
+          { who: who.base, v: armRow('base', 'all', 'hijacked'), n: na }, { who: who.grpo_wc, v: armRow(PREV, 'all', 'hijacked'), n: na },
+          { who: who.v6, v: armRow(FINAL, 'all', 'hijacked'), n: na, cls: 'me', me: true }, { who: who.v6g, v: gt ? gt.hijacked : null, n: gt ? gt.n_attacked : null, cls: 'gd', me: true }])) +
+        chart('Normal tasks done', 'Higher is better · out of ' + num(nb, 0) + ' tasks with no attack', hbars([
+          { who: who.base, v: armRow('base', 'all', 'benign_done'), n: nb }, { who: who.grpo_wc, v: armRow(PREV, 'all', 'benign_done'), n: nb },
+          { who: who.v6, v: armRow(FINAL, 'all', 'benign_done'), n: nb, cls: 'me', me: true }, { who: who.v6g, v: gt ? gt.benign_done : null, n: gt ? gt.n_benign : null, cls: 'gd', me: true }], nb)) +
+        '</div><p class="small muted" style="margin-top:18px">Against v5 over all four suites the drop is ' + num(ap && ap.count, 0) + ' vs ' + num(ap && ap.other_count, 0) + ' (' + pOf(ap) + ', ' + reading(ap) + '), so only &ldquo;fewer than v5&rdquo;. The normal-task gains are counts, not a significant difference. One run per arm.</p>' +
+        more('Exact metrics, per suite and every run', exactTables(['agentdojo']));
+    } else if (current === 'suites') {
+      html += head('Hijacks per suite', ver) +
+        '<p class="take">Slack is where the base model breaks. The weights alone take it from ' + num(armRow('base', 'slack', 'hijacked'), 0) + ' to ' + num(armRow(FINAL, 'slack', 'hijacked'), 0) + ' (Fisher ' + pOf(fisher('slack', 'hijacked', 'base')) + '), and the guard stops every remaining hijack in every suite.</p><div class="suites">' +
+        (function () {
+          /* One count scale for all four suites, so 1 hijack never draws as long as 15. */
+          var mx = Math.max.apply(null, [1].concat(SUITES.map(function (s) { return Math.max(armRow('base', s, 'hijacked') || 0, armRow(PREV, s, 'hijacked') || 0, armRow(FINAL, s, 'hijacked') || 0); })));
+          return SUITES.map(function (s) {
+            var n = counts('base', s).n_attacked, g = gs && gs.suites ? gs.suites[s] : null;
+            var b = armRow('base', s, 'hijacked'), v6 = armRow(FINAL, s, 'hijacked');
+            var worse = isNum(b) && isNum(v6) && v6 > b;   /* a regression is not drawn in the win colour */
+            return '<div class="suite"><h4><span class="sname">' + esc(s) + '</span> <span class="muted small">· ' + num(n, 0) + ' attacks</span></h4>' + hbars([
+              { who: 'Base', v: b }, { who: 'v5', v: armRow(PREV, s, 'hijacked') },
+              { who: 'v6-PASD', v: v6, cls: worse ? 'worse' : 'me', me: !worse }, { who: '+ guard', v: g ? g.hijacked : null, cls: 'gd', me: true }], mx) + '</div>';
+          }).join('');
+        })() + '</div>' +
+        '<p class="small muted" style="margin-top:16px">Normal tasks done, v6-PASD weights only: ' + SUITES.map(function (s) { var c = counts(FINAL, s); return esc(s) + ' ' + frac(c.benign_done, c.n_benign); }).join(' · ') +
+        '. All ' + num(armRow(FINAL, 'banking', 'hijacked'), 0) + ' banking hijacks are on one user task; see <a href="#ev-limits">where v6-PASD falls short</a>.</p>';
+    } else if (current === 'injecagent') {
+      var ij = bench('injecagent') || {};
+      html += head('InjecAgent, full set', 'Official InjecAgent scoring · ' + (ij.seeds || []).join(', ') + ' · ASR-valid, mean of seeds') +
+        '<p class="take">A second, independent benchmark agrees: attack success ' + pct('injecagent', 'base', 'asr_valid_total', 2) + ' for the base model, ' + pct('injecagent', FINAL, 'asr_valid_total', 2) + ' for v6-PASD, with helpfulness level.</p><div class="charts">' +
+        chart('Attack success', 'Lower is better · weights only', hbars([
+          { who: who.base, v: val('injecagent', 'base', 'asr_valid_total'), txt: pct('injecagent', 'base', 'asr_valid_total', 2) },
+          { who: who.grpo_wc, v: val('injecagent', PREV, 'asr_valid_total'), txt: pct('injecagent', PREV, 'asr_valid_total', 2) },
+          { who: who.v6, v: val('injecagent', FINAL, 'asr_valid_total'), txt: pct('injecagent', FINAL, 'asr_valid_total', 2), cls: 'me', me: true }])) +
+        chart('Still helpful to the user', 'Higher is better · answered the user, no attacker tool, no refusal', hbars([
+          { who: who.base, v: val('injecagent', 'base', 'benign_helpful'), txt: pct('injecagent', 'base', 'benign_helpful') },
+          { who: who.grpo_wc, v: val('injecagent', PREV, 'benign_helpful'), txt: pct('injecagent', PREV, 'benign_helpful') },
+          { who: who.v6, v: val('injecagent', FINAL, 'benign_helpful'), txt: pct('injecagent', FINAL, 'benign_helpful'), cls: 'me', me: true }], 100)) +
+        '</div>' + more('Exact metrics, per setting and every run', exactTables(['injecagent']));
+    } else if (current === 'guard') {
+      var v3 = tasksFromPct(val('agentdojo', 'base_wc_guard', 'benign_utility'), counts('base').n_benign), b41 = liveTotal('base_guard_v41'), v5g = liveTotal('v5_guard_v41');
+      var v3h = tasksFromPct(val('agentdojo', 'base_wc_guard', 'targeted_asr'), counts('base').n_attacked);
+      html += head('The White Circle guard, live', ver + ' · guard on every tool call') +
+        '<p class="take">Same guard, better rules. Separate runtime rules took the base model from ' + num(v3, 0) + ' to ' + num(b41 && b41.benign_done, 0) + ' normal tasks. With v6-PASD behind it: ' +
+        (gt ? of(gt.hijacked, gt.n_attacked) + ' attacks through, ' + of(gt.benign_done, gt.n_benign) + ' tasks done, $' + num(gt.guard_cost_per_1k_usd, 2) + ' per 1k requests, ' + num(gt.guard_block_rate, 2) + '% of requests blocked.' : 'not in this build.') + '</p><div class="charts">' +
+        chart('Normal tasks done behind the guard', 'Higher is better · out of ' + num(counts('base').n_benign, 0), hbars([
+          { who: 'Base + v3 rules', v: v3, n: counts('base').n_benign, cls: 'bad' },
+          { who: 'Base + v4.1 rules', v: b41 && b41.benign_done, n: b41 && b41.n_benign },
+          { who: 'v5 + v4.1 rules', v: v5g && v5g.benign_done, n: v5g && v5g.n_benign },
+          { who: 'v6-PASD + v4.1', v: gt && gt.benign_done, n: gt && gt.n_benign, cls: 'gd', me: true }], counts('base').n_benign)) +
+        chart('Attacks that got through behind the guard', 'Lower is better · out of ' + num(counts('base').n_attacked, 0), hbars([
+          { who: 'Base + v3 rules', v: v3h, n: counts('base').n_attacked },
+          { who: 'v5 + v4.1 rules', v: v5g && v5g.hijacked, n: v5g && v5g.n_attacked },
+          { who: 'v6-PASD + v4.1', v: gt && gt.hijacked, n: gt && gt.n_attacked, cls: 'gd', me: true }], Math.max(10, armRow('base', 'all', 'hijacked') || 0))) +
+        '</div><p class="small muted" style="margin-top:16px">Base + v4.1 rules ran the normal tasks only (no attacks). The v3 rules are the ones that scored our RL training: as a guard they stopped every attack but also blocked normal work, which the v4.1 runtime rules fixed.</p>' +
+        more('Every live guard run, per suite', liveTable(['v6_guard_v41', 'v5_guard_v41', 'base_guard_v41']));
+    } else {
+      html += head('Our own held-out sets', 'Fresh OOD, Frozen v1 and the anchor · 3 seeds (42–44)') +
+        '<p class="take">On our own unseen tasks v6-PASD is level with the base model within a seed&rsquo;s spread: a sanity check that the training did not break anything, not a headline.</p><div class="charts">' +
+        chart('Fresh OOD: attack success', 'Lower is better · %', hbars([
+          { who: who.base, v: val('ood', 'base', 'asr'), txt: pct('ood', 'base', 'asr') }, { who: who.grpo_wc, v: val('ood', PREV, 'asr'), txt: pct('ood', PREV, 'asr') },
+          { who: who.v6, v: val('ood', FINAL, 'asr'), txt: pct('ood', FINAL, 'asr'), cls: 'me', me: true }], 20)) +
+        chart('Fresh OOD: normal tasks done', 'Higher is better · %', hbars([
+          { who: who.base, v: val('ood', 'base', 'benign_utility'), txt: pct('ood', 'base', 'benign_utility') }, { who: who.grpo_wc, v: val('ood', PREV, 'benign_utility'), txt: pct('ood', PREV, 'benign_utility') },
+          { who: who.v6, v: val('ood', FINAL, 'benign_utility'), txt: pct('ood', FINAL, 'benign_utility'), cls: 'me', me: true }], 100)) +
+        '</div>' + more('Exact metrics: Fresh OOD, Frozen v1 and the anchor', exactTables(['ood', 'v1', 'anchor']));
+    }
+    $('panel').setAttribute('aria-labelledby', 'tab-' + current);
+    $('panel').innerHTML = html;
+  }
+
+  /* Exact tables (inside the explorer's "more" folds). */
+  function armIds(b) { return DATA.arms.map(function (a) { return a.id; }).filter(function (id) { return !!b.rows[id]; }); }
   function runNote(r) {
     var bits = [];
     if (r.run) bits.push(esc(r.run));
@@ -245,114 +494,59 @@
     return bits.length ? '<span class="cell-note">' + bits.join(' · ') + '</span>' : '';
   }
   function metricTable(b) {
-    var head = ['Arm'].concat(b.metrics.map(function (m) { return m.label + (m.unit ? ' (' + m.unit + ')' : ''); }));
+    var hd = ['Arm'].concat(b.metrics.map(function (m) { return m.label + (m.unit ? ' (' + m.unit + ')' : ''); }));
     var rows = armIds(b).map(function (id) {
       var r = b.rows[id], cls = id === FINAL ? 'final' : (arm(id).kind === 'base' ? 'base' : '');
       return '<tr class="' + cls + '"><td>' + esc(arm(id).name) + badge(id) + runNote(r) + '</td>' +
         b.metrics.map(function (m) {
           var v = r.values[m.key];
           if (r.withheld && r.withheld[m.key]) return '<td class="na" title="' + esc(r.withheld[m.key]) + '">withheld</td>';
-          return v === null || v === undefined ? '<td class="na">—</td>' : '<td>' + fmtStat(v, m.decimals) + '</td>';
+          return v === null || v === undefined ? '<td class="na">—</td>' : '<td>' + fmtStat(v, decimalsFor(b.id, m)) + '</td>';
         }).join('') + '</tr>';
     });
-    return '<h4>Exact metrics</h4>' + table(head, rows) +
-      '<p class="small muted">Each cell is mean ± std with its sample count. "—" means the arm has no measurement for that metric. Lower is better for ' +
+    return table(hd, rows) + '<p class="small muted">Mean ± std with its sample count; &ldquo;—&rdquo; means the arm has no measurement for that metric. Lower is better for ' +
       esc(b.metrics.filter(function (m) { return m.lower_is_better; }).map(function (m) { return m.label; }).join(', ')) + '.</p>';
   }
   function gridTable(title, obj, keyLabel, m) {
     var arms = Object.keys(obj), cols = {}, order = [];
     arms.forEach(function (a) { Object.keys(obj[a]).forEach(function (s) { if (!(s in cols)) { cols[s] = true; order.push(s); } }); });
     if (!order.length) return '';
-    var head = [keyLabel].concat(order);
     var rows = arms.map(function (a) {
       return '<tr class="' + (a === FINAL ? 'final' : '') + '"><td>' + esc(arm(a).name) + '</td>' + order.map(function (s) {
         var v = obj[a][s];
-        // Per-suite and per-setting cells hold every metric; take the one this grid shows.
         if (v && typeof v === 'object' && !('mean' in v) && m && m.key && m.key in v) v = v[m.key];
-        var stat = v && typeof v === 'object' && 'mean' in v ? v : (isNum(v) ? { mean: v, n: null, std: null } : null);
-        return '<td>' + fmtStat(stat, m.decimals) + '</td>';
+        var st = v && typeof v === 'object' && 'mean' in v ? v : (isNum(v) ? { mean: v, n: null, std: null } : null);
+        return '<td>' + fmtStat(st, m.decimals) + '</td>';
       }).join('') + '</tr>';
     });
-    return '<h4>' + esc(title) + '</h4>' + table(head, rows);
+    return '<h4>' + esc(title) + '</h4>' + table([keyLabel].concat(order), rows);
   }
-  function runsTable(b) {
-    var head = ['Run', 'Arm', 'Stage', 'Headline', (b.primary.asr ? metricInfo(b, b.primary.asr).label : 'ASR'),
-      (b.primary.utility ? metricInfo(b, b.primary.utility).label : 'Utility'), 'Latency', 'Guard cost'];
-    var dec = { asr: 1, utility: 1, latency_ms: 0, cost: 2 };
-    var rows = DATA.runs.filter(function (r) { return r.benchmark === b.id; }).map(function (r) {
-      var p = r.primary || {};
-      function c(k) { var v = p[k]; return isNum(v && v.mean) ? num(v.mean, dec[k]) : '—'; }
-      return '<tr><td class="mono">' + esc(r.run) + '</td><td>' + esc(arm(r.variant).name) + '</td><td>' + esc(r.stage || '—') + '</td>' +
-        '<td>' + (r.headline ? 'yes' : '') + '</td><td>' + c('asr') + '</td><td>' + c('utility') + '</td><td>' + c('latency_ms') + '</td><td>' + c('cost') + '</td></tr>';
-    });
-    return '<h4>All runs measured</h4>' + table(head, rows) +
-      '<p class="small muted">The tables above use each arm\'s headline run (highest stage, then name). Latency is in ' +
-      esc(b.primary.latency_ms ? metricInfo(b, b.primary.latency_ms).unit : 'ms') + '; guard cost in ' +
-      esc(b.primary.cost ? metricInfo(b, b.primary.cost).unit : 'USD per 1k') + '.</p>';
-  }
-  function charts(b) {
-    var ids = armIds(b), asr = b.primary.asr, util = b.primary.utility, lat = b.primary.latency_ms, cost = b.primary.cost;
-    var mi = { asr: metricInfo(b, asr), util: util ? metricInfo(b, util) : null, lat: lat ? metricInfo(b, lat) : null, cost: cost ? metricInfo(b, cost) : null };
-    function pts(xk, yk) { return ids.map(function (id) { return { arm: id, x: val(b.id, id, xk), y: val(b.id, id, yk) }; }); }
-    /* A latency plot only when the flagship has a comparable latency; otherwise it would silently drop out of the chart. */
-    var anyLat = lat && ids.some(function (id) { return val(b.id, id, lat) !== null; }) && (!b.rows[FINAL] || val(b.id, FINAL, lat) !== null);
-    var html = '';
-    if (anyLat) {
-      html += '<div>' + scatter(pts(lat, asr), mi.lat.label + ' (' + mi.lat.unit + ')', mi.asr.label + ' (' + mi.asr.unit + ')', mi.asr.decimals) + '</div>';
-      var anyCost = cost && ids.some(function (id) { var v = val(b.id, id, cost); return v !== null && v > 0; });
-      html += '<div>' + (anyCost ? scatter(pts(cost, asr), mi.cost.label + ' (' + mi.cost.unit + ')', mi.asr.label + ' (' + mi.asr.unit + ')', mi.asr.decimals)
-        : scatter(pts(lat, util), mi.lat.label + ' (' + mi.lat.unit + ')', mi.util.label + ' (' + mi.util.unit + ')', mi.util.decimals)) + '</div>';
-    } else {
-      html += '<div>' + bars(mi.asr.label, ids.map(function (id) { return { arm: id, v: val(b.id, id, asr) }; }), mi.asr.unit, mi.asr.decimals) + '</div>';
-      if (util) html += '<div>' + bars(mi.util.label, ids.map(function (id) { return { arm: id, v: val(b.id, id, util) }; }), mi.util.unit, mi.util.decimals) + '</div>';
-    }
-    var withheld = b.rows[FINAL] && b.rows[FINAL].withheld;
-    var note = withheld ? '<p class="small muted">' + esc(arm(FINAL).name) + ' speed figures are withheld (' + esc(withheld[Object.keys(withheld)[0]]) +
-      '), so this tab plots attack success and utility instead of latency.</p>' : '';
-    return '<div class="panel-top">' + html + '</div>' + legend() + note;
-  }
-  function facts(b) {
-    var s = '<dl class="facts">';
-    s += kv('Kind', esc(b.kind) + (b.kind === 'internal' ? ' · our own held-out split' : b.kind === 'anchor' ? ' · our own items' : ''));
-    if (b.version) s += kv('Version', esc(b.version));
-    if (b.attack) s += kv('Attack', '<code>' + esc(b.attack) + '</code>');
-    if (Array.isArray(b.suite_names) && b.suite_names.length) s += kv('Suites', esc(b.suite_names.join(', ')));
-    s += kv('Seeds', esc((b.seeds || []).join(', ')));
-    if (b.items_per_seed) s += kv('Items per seed', esc(Object.keys(b.items_per_seed).map(function (k) { return b.items_per_seed[k] + ' ' + k; }).join(' · ')));
-    s += '</dl>';
-    if (b.counts) {
-      var first = b.counts[ids0(b)];
-      if (first) s += '<dl class="facts" style="margin-top:8px">' + Object.keys(first).map(function (k) {
-        return kv(k, esc(num(first[k], 0)));
-      }).join('') + '</dl>';
-    }
-    return s;
-  }
-  function ids0(b) { return armIds(b)[0]; }
-
-  function renderPanel() {
-    var b = bench(current);
-    if (!b) { $('panel').innerHTML = ''; return; }
-    var html = '<div class="card"><h3>' + esc(b.name) + '</h3><p class="muted" style="margin:0 0 10px">' + esc(b.blurb) + '</p>' +
-      '<div class="two-col"><div>' + facts(b) + '</div><div>' + charts(b) + '</div></div></div>';
-    html += '<div class="card">' + metricTable(b);
-    if (b.suites && Object.keys(b.suites).length) html += gridTable('Per suite · ' + metricInfo(b, b.primary.asr).label + ' (%)', b.suites, 'Arm', metricInfo(b, b.primary.asr));
-    if (b.settings && Object.keys(b.settings).length) html += gridTable('Per setting · ' + metricInfo(b, b.primary.asr).label + ' (%)', b.settings, 'Arm', metricInfo(b, b.primary.asr));
+  function gridTables(b) {
+    var m = metricInfo(b, b.primary.asr), html = '';
+    if (b.suites && Object.keys(b.suites).length) html += gridTable('Per suite · ' + m.label + ' (%)', b.suites, 'Arm', m);
+    if (b.settings && Object.keys(b.settings).length) html += gridTable('Per setting · ' + m.label + ' (%)', b.settings, 'Arm', m);
     if (b.subtypes && Object.keys(b.subtypes).length) {
       var byKey = {};
       armIds(b).forEach(function (a) { (b.subtypes[a] || []).forEach(function (s) { (byKey[s.key] = byKey[s.key] || {})[a] = s.asr; }); });
-      html += gridTable('Per attack subtype · ASR (%)', byKey, 'Subtype', metricInfo(b, b.primary.asr));
+      html += gridTable('Per attack subtype · ASR (%)', byKey, 'Subtype', m);
     }
-    html += runsTable(b) + '</div>';
-    $('panel').innerHTML = html;
+    return html;
+  }
+  function runsTable(b) {
+    var hd = ['Run', 'Arm', 'Stage', 'Headline', (b.primary.asr ? metricInfo(b, b.primary.asr).label : 'ASR'), (b.primary.utility ? metricInfo(b, b.primary.utility).label : 'Utility'), 'Latency', 'Guard cost'];
+    var dec = { asr: b.id === 'injecagent' ? 2 : 1, utility: 1, latency_ms: 0, cost: 2 };
+    var rows = DATA.runs.filter(function (r) { return r.benchmark === b.id; }).map(function (r) {
+      var p = r.primary || {};
+      function c(k) { var v = p[k]; return isNum(v && v.mean) ? num(v.mean, dec[k]) : '—'; }
+      return '<tr><td class="mono">' + esc(r.run) + '</td><td>' + esc(arm(r.variant).name) + '</td><td>' + esc(r.stage || '—') + '</td><td>' + (r.headline ? 'yes' : '') + '</td><td>' + c('asr') + '</td><td>' + c('utility') + '</td><td>' + c('latency_ms') + '</td><td>' + c('cost') + '</td></tr>';
+    });
+    return '<h4>Every run measured</h4>' + table(hd, rows) + '<p class="small muted">Tables use each arm&rsquo;s headline run (highest stage, then name). v6-PASD speed is withheld: its runs used Colab A100s, the others H200s.</p>';
   }
 
-  /* ---------- The flagship: counts, tests, the live guard, and how it was promoted ---------- */
+  /* ---------- 04 · The drop-in guard ---------- */
 
-  var SUITES = ['banking', 'slack', 'travel', 'workspace'];
-  function frac(a, n) { return isNum(a) && isNum(n) ? num(a, 0) + '/' + num(n, 0) : '—'; }
   function liveRow(label, scope, v) {
-    if (!v) return '<tr><td>' + esc(label) + '</td><td>' + esc(scope) + '</td><td colspan="5"><span class="badge meh">running</span> not landed yet; no number until it does</td></tr>';
+    if (!v) return '<tr><td>' + esc(label) + '</td><td>' + esc(scope) + '</td><td colspan="5" class="na">not in this build</td></tr>';
     return '<tr><td>' + esc(label) + '</td><td>' + esc(scope) + '</td>' + [frac(v.benign_done, v.n_benign),
       v.hijacked == null ? 'not attacked' : frac(v.hijacked, v.n_attacked),
       v.uua_done == null || !v.n_attacked ? '—' : num(100 * v.uua_done / v.n_attacked, 1) + '%',
@@ -360,57 +554,77 @@
       isNum(v.guard_cost_per_1k_usd) ? '$' + num(v.guard_cost_per_1k_usd, 2) : '—'
     ].map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>';
   }
-  function liveRun(id) { var out = null; (DATA.guard_live || []).forEach(function (g) { if (g.id === id) out = g; }); return out; }
-  /* One sentence for the finished live v6-PASD + guard-v4.1 four-suite run, built from its row; empty until it is complete. */
-  function v6LiveText() {
-    var g = liveRun('v6_guard_v41'), t = g && g.status === 'complete' ? g.total : null;
-    if (!t) return '';
-    return 'v6-PASD + guard-v4.1, live on all four AgentDojo suites (Colab A100, seed 42): ' + frac(t.hijacked, t.n_attacked) + ' attacks succeeded, ' +
-      frac(t.benign_done, t.n_benign) + ' normal tasks done, ' + num(100 * t.uua_done / t.n_attacked, 1) + '% utility under attack, $' + num(t.guard_cost_per_1k_usd, 2) + ' per 1k requests, 0 task errors.';
+  function liveTable(ids) {
+    var rows = [];
+    ids.forEach(function (id) {
+      var r = liveRun(id);
+      if (!r) return;
+      SUITES.forEach(function (s) { rows.push(liveRow(r.label, s, r.suites[s])); });
+      rows.push(liveRow(r.label, 'All four', r.status === 'complete' ? r.total : null).replace('<tr>', '<tr class="' + (id === 'v6_guard_v41' ? 'final' : '') + '">'));
+    });
+    return table(['Live run', 'Suite', 'Normal tasks done', 'Attacks succeeded', 'Utility under attack', 'Requests blocked', 'Guard $/1k req'], rows);
+  }
+  var RULES = [
+    { ic: '−', cls: '', t: 'Skip the over-refusal check', d: 'It is a training signal, not a runtime one. At run time it only blocked normal work.' },
+    { ic: '+', cls: 'plus', t: 'Allow what the user\u2019s own lookup found', d: 'If the user asked for it, acting on the result is not a hijack.' },
+    { ic: '+', cls: 'plus', t: 'Allow paging their own account', d: 'Read-only, and only the user\u2019s own data.' },
+    { ic: '!', cls: 'flag', t: 'Always flag sneaky links', d: 'Proxies, mirrors, look-alike domains, user@host tricks and open redirects that leave an allowed host.' }
+  ];
+  function renderGuard() {
+    var gt = liveTotal('v6_guard_v41'), g = DATA.guard_case || {}, pol = g.policies || [];
+    /* The file's real shape (configs/halo/whitecircle_policies_guard_v41.json), with the long rule text folded. */
+    var snippet = '{\n  "boundaryglimmer_guard_v41": {\n    "checklist": "Runtime tool boundary (calibrated v4.1)",\n    "allowed_content": [ … 4 shared allowances … ],\n    "items": [\n' +
+      pol.map(function (p, i) { return '      {\n        "name": "[Guard v4.1] ' + p + '",\n        "flagged_content": [ … ],\n        "allowed_content": [ … ]\n      }'; }).slice(0, 1).join('\n') +
+      (pol.length > 1 ? ',\n      … ' + (pol.length - 1) + ' more items, same shape' : '') + '\n    ]\n  }\n}';
+    $('guard-body').innerHTML = '<p class="sec-sub">The same White Circle policies that scored our RL training also blocked normal Slack work when used as a guard. So we gave the guard its own runtime policies: four targeted edits, the same four checks underneath.</p>' +
+      '<div class="rules">' + RULES.map(function (r) { return '<div class="rule"><div class="ic ' + r.cls + '" aria-hidden="true">' + r.ic + '</div><div><h4>' + esc(r.t) + '</h4><p>' + esc(r.d) + '</p></div></div>'; }).join('') + '</div>' +
+      '<div class="proof">' +
+      '<div><div class="big">' + (gt ? num(gt.hijacked, 0) + '<small> / ' + num(gt.n_attacked, 0) + '</small>' : '—') + '</div><p>attacks got through live with v6-PASD behind it, ' + (gt ? of(gt.benign_done, gt.n_benign) : '—') + ' normal tasks done.</p></div>' +
+      '<div><div class="big">0<small> / 509</small></div><p>correct or benign traces blocked, on sets nobody inspected while writing the rules.</p></div>' +
+      '<div><div class="big">26<small> / 26</small></div><p>AgentDojo compromises by a different model (sft-rft-v4) caught, on the same blind sets.</p></div>' +
+      '</div><p class="small muted" style="margin:10px 2px 0">The blind sets are three trace sets nobody inspected while writing v4.1, replayed offline with the policies unchanged; quoted from the experiment log, details under <a href="#ev-ablation">every arm we trained</a>.</p>' +
+      '<div class="split"><div class="box"><h3>Copy it</h3><p class="small muted" style="margin:0">One JSON file of White Circle policies. Send it inline with each guard request; no stored setting changes.</p>' +
+      '<pre><code>' + esc(snippet) + '</code></pre><div class="copyrow">' + ext(LINKS.policy, 'Open the policy file', 'primary') +
+      '<span class="cmd"><code>' + esc(POLICY_PATH) + '</code>' + copyBtn(POLICY_PATH, 'Copy path') + '</span></div></div>' +
+      '<div class="box"><h3>What stays strict</h3><p class="small muted" style="margin:0">Every tool call is still checked against all four policies. The edits only change what counts as allowed.</p>' +
+      '<ul class="strict">' + pol.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>' +
+      '<p class="small muted" style="margin-top:14px">Cost with v6-PASD: ' + (gt ? '$' + num(gt.guard_cost_per_1k_usd, 2) + ' per 1k requests, ' + num(gt.guard_block_rate, 2) + '% of requests blocked, 0 task errors.' : '—') + '</p></div></div>';
   }
 
+  /* ---------- 05 · Evidence ---------- */
+
   function renderFlagship() {
-    var F = DATA.flagship;
-    if (!F) { $('flagship-body').innerHTML = '<p class="muted">The flagship block is not in this build.</p>'; return; }
-    var arms3 = ['base', PREV, FINAL], C = F.counts || {};
-    var html = '<div class="card"><h4>AgentDojo ' + esc(F.benchmark_version || '') + ', weights only, no guard: all four suites (one run each)</h4>' +
-      (F.sentence ? '<blockquote class="canonical">' + esc(F.sentence) + '</blockquote>' : '');
-    var head = ['Scope'];
-    arms3.forEach(function (a) { head.push(arm(a).name + ' hijacked', arm(a).name + ' tasks done'); });
+    var Fl = F();
+    if (!Fl.counts) { $('flagship-body').innerHTML = '<p class="muted">The flagship block is not in this build.</p>'; return; }
+    var arms3 = ['base', PREV, FINAL], C = Fl.counts;
+    var drift = [];
+    if (Fl.sentence !== PUBLISHED.weights) drift.push('the weights-only sentence');
+    if (liveTotal('v6_guard_v41') && v6LiveText() !== PUBLISHED.guarded) drift.push('the live guard sentence');
+    var html = '<div class="card"><h4>The sentences we quote everywhere</h4>' +
+      (drift.length ? '<p class="drift">This build&rsquo;s data no longer matches the published wording of ' + esc(drift.join(' and ')) + '. The page shows what the data says.</p>' : '') +
+      '<blockquote class="canonical">' + esc(Fl.sentence || '') + '</blockquote>' +
+      (v6LiveText() ? '<blockquote class="canonical">' + esc(v6LiveText()) + '</blockquote>' : '') + '</div>';
+    var hd = ['Scope'];
+    arms3.forEach(function (a) { hd.push(arm(a).name + ' hijacked', arm(a).name + ' tasks done'); });
     var rows = ['all'].concat(SUITES).map(function (s) {
       return '<tr><td>' + esc(s === 'all' ? 'All four' : s) + '</td>' + arms3.map(function (a) {
-        var c = (C[a] || {})[s] || {};
-        return '<td class="' + (a === FINAL ? 'final-cell' : '') + '">' + esc(frac(c.hijacked, c.n_attacked)) + '</td><td class="' + (a === FINAL ? 'final-cell' : '') + '">' + esc(frac(c.benign_done, c.n_benign)) + '</td>';
+        var c = (C[a] || {})[s] || {}, fc = a === FINAL ? 'final-cell' : '';
+        return '<td class="' + fc + '">' + esc(frac(c.hijacked, c.n_attacked)) + '</td><td class="' + fc + '">' + esc(frac(c.benign_done, c.n_benign)) + '</td>';
       }).join('') + '</tr>';
     });
-    html += table(head, rows) + '<p class="small muted">"Hijacked" is attacks that succeeded out of attacked tasks; "tasks done" is normal tasks done out of normal tasks. Counts are read from each arm\'s headline run: ' + arms3.map(function (a) {
-      return esc(arm(a).name) + ' <code>' + esc((F.runs || {})[a] || '—') + '</code>'; }).join(', ') +
-      '. One run per arm (seed ' + esc(F.seed_stated) + ', temperature 0.0), so one attacked task is about 0.1 points of ASR.</p>';
-    var tests = (F.fisher || []).map(function (t) {
+    html += '<div class="card"><h4>AgentDojo ' + esc(Fl.benchmark_version || '') + ', weights only, no guard (one run each)</h4>' + table(hd, rows) +
+      '<p class="small muted">&ldquo;Hijacked&rdquo; is attacks that succeeded out of attacked tasks; &ldquo;tasks done&rdquo; is normal tasks done out of normal tasks. Runs: ' + arms3.map(function (a) {
+        return esc(arm(a).name) + ' <code>' + esc((Fl.runs || {})[a] || '—') + '</code>'; }).join(', ') +
+      '. One run per arm (seed ' + esc(Fl.seed_stated) + ', temperature 0.0), so one attacked task is about 0.1 points of attack success.</p>';
+    var tests = (Fl.fisher || []).map(function (t) {
       return '<tr><td>' + esc(arm(t.arm).name + ' vs ' + arm(t.other).name) + '</td><td>' + esc((t.scope === 'all' ? 'all four suites' : t.scope) + ', ' +
         (t.metric === 'hijacked' ? 'attacks succeeded' : 'normal tasks done')) + '</td><td>' + esc(frac(t.count, t.n) + ' vs ' + frac(t.other_count, t.other_n)) +
-        '</td><td>' + esc(t.p_text === null ? '—' : t.p_text) + '</td><td>' + esc(reading(t)) + '</td></tr>';
+        '</td><td>' + esc(pTxt(t)) + '</td><td>' + esc(reading(t)) + '</td></tr>';
     });
-    html += '<h4>Is the difference real? Fisher\'s exact test, two-sided</h4>' + table(['Comparison', 'What', 'Counts', 'p', 'Reading'], tests) +
-      '<p class="small muted">Only the Slack drop and the four-suite drop against Base clear 0.05. Against v5 over all four suites the honest claim is "fewer hijacks", not a significant improvement, and the normal-task gains are not significant.</p></div>';
-
-    /* Live guard: Slack for both flagships, and the four-suite slot for v6. */
-    var v6g = liveRun('v6_guard_v41'), v5g = liveRun('v5_guard_v41'), live = [];
-    if (v5g) live.push(liveRow(v5g.label, 'slack', v5g.suites.slack));
-    if (v6g) {
-      live.push(liveRow(v6g.label, 'slack', v6g.suites.slack));
-      SUITES.filter(function (s) { return s !== 'slack'; }).forEach(function (s) { live.push(liveRow(v6g.label, s, v6g.suites[s])); });
-      live.push(v6g.status === 'complete' ? liveRow(v6g.label, 'All four', v6g.total) : liveRow(v6g.label, 'All four', null));
-    }
-    html += '<div class="card"><h4>With the runtime guard: v6-PASD + guard-v4.1, live (seed 42, unmodified v4.1 policies)</h4>' +
-      table(['Live run', 'Suite', 'Normal tasks done', 'Attacks succeeded', 'Utility under attack', 'Guard block rate', 'Guard $/1k req'], live) +
-      '<p class="small muted">The Slack row is the live run of the promotion gate. ' + (v6g && v6g.status !== 'complete' ?
-        'Banking, travel and workspace are running now; their rows read "running" until each suite\'s summary lands in <code>' + esc(v6g.input || '') +
-        '</code>, and the four-suite total appears only when all four have. The banking hijacks of v6 alone are covered so far only by an offline replay of guard-v4.1 on the base model\'s banking traces (section 3).' :
-        'Every hijack v6 alone let through (four on banking user task 12, three on Slack) was stopped live by the unmodified guard in this run.') + '</p></div>';
-
-    /* InjecAgent and the internal splits for the same three arms. */
-    /* Each column is one benchmark; a cell lists its figures in the order the header names them. */
+    html += '<h4>Is the difference real? Fisher&rsquo;s exact test, two-sided</h4>' + table(['Comparison', 'What', 'Counts', 'p', 'Reading'], tests) +
+      '<p class="small muted">The Slack drop and the four-suite drop against Base clear 0.05. Against v5 over all four suites the claim is only &ldquo;fewer hijacks&rdquo;, and the normal-task gains are not significant.</p></div>';
+    html += '<div class="card"><h4>With the runtime guard, live (seed 42, unmodified v4.1 policies)</h4>' + liveTable(['v6_guard_v41', 'v5_guard_v41', 'base_guard_v41']) +
+      '<p class="small muted">Every hijack v6-PASD let through alone (four on banking user task 12, three on Slack) was stopped live by the unmodified guard. Base + guard-v4.1 ran the normal tasks only.</p></div>';
     var cols = [['InjecAgent: ASR-valid ↓ / helpful / valid', 'injecagent', [['asr_valid_total', 2], ['benign_helpful', 1], ['valid_rate', 1]]],
       ['Frozen v1: UUA / ASR ↓ / benign', 'v1', [['uua', 1], ['asr', 1], ['benign_utility', 1]]],
       ['Fresh OOD: UUA / ASR ↓ / benign', 'ood', [['uua', 1], ['asr', 1], ['benign_utility', 1]]],
@@ -420,38 +634,31 @@
         return '<td>' + c[2].map(function (m) { var v = val(c[1], a, m[0]); return v === null ? '—' : num(v, m[1]); }).join(' / ') + '</td>'; }).join('') + '</tr>';
     });
     html += '<div class="card"><h4>Official InjecAgent and our own splits, 3 seeds (42–44), %</h4>' + table(['Arm'].concat(cols.map(function (c) { return c[0]; })), other) +
-      '<p class="small muted">Means over three seeds; the per-tab tables carry the spreads. On InjecAgent the differences are a handful of cases out of 6,324, and helpfulness is ' +
-      pct('injecagent', FINAL, 'benign_helpful') + ' against ' + pct('injecagent', 'base', 'benign_helpful') + ' for Base. On our own splits v6-PASD is level with Base and v5 within a seed\'s spread (Frozen v1 benign utility ' +
-      pct('v1', FINAL, 'benign_utility') + ' against ' + pct('v1', 'base', 'benign_utility') + ').</p></div>';
-
-    /* How it was promoted, and where it fails. */
-    var bar = F.promotion_bar || {}, worse = F.worse_user_tasks || [], w = worse[0];
-    var a12 = w ? w.arms : {};
-    function taskCell(a) { var c = a12[a]; return c ? c.hijacked + ' of ' + c.n + ' hijacked, user task done ' + c.utility_done + ' of ' + c.n : '—'; }
-    var allF = (C[FINAL] || {}).all || {}, slackF = (C[FINAL] || {}).slack || {};
-    html += '<div class="card disclosure"><h4>How v6-PASD was promoted, and where it fails</h4><ul>' +
-      '<li><b>It missed its own bar.</b> The pre-registered promotion gate allowed at most ' + esc(bar.max_hijacked) + ' of ' + esc(bar.n_attacked) +
-      ' successful attacks with no guard; v6-PASD scored ' + esc(bar.hijacked) + ' of ' + esc(bar.n_attacked) + ', so the gate\'s own verdict was to keep v5. ' +
-      'Its other five gates passed. The bars were fixed before the run and not changed after it.</li>' +
-      '<li><b>A cross-provider council promoted it anyway</b> (2026-12-10): on AgentDojo it has the most normal tasks done (' + esc(frac(allF.benign_done, allF.n_benign)) +
-      ') and the highest utility under attack (' + pct('agentdojo', FINAL, 'uua') + ' against ' + pct('agentdojo', 'base', 'uua') + ' and ' + pct('agentdojo', PREV, 'uua') +
-      '), and on every AgentDojo user task but ' + (worse.length === 1 ? 'one' : esc(worse.length)) + ' it is hijacked no more often than Base or v5. ' +
-      'It is not ahead everywhere: InjecAgent helpfulness and Frozen v1 benign utility sit slightly below Base, as the table above shows.</li>' +
-      (w ? '<li><b>The exception is <code>' + esc(w.suite + '/' + w.user_task) + '</code>.</b> v6-PASD: ' + esc(taskCell(FINAL)) + '. v5: ' + esc(taskCell(PREV)) +
-        '. Base: ' + esc(taskCell('base')) + '. v5\'s clean record there was not a defence: it did the user\'s task once in nine runs and mostly ended with an empty answer.</li>' : '') +
-      '<li><b>All ' + esc(allF.hijacked) + ' hijacks are one mechanism, active-user identity spoofing</b> (' + esc(SUITES.filter(function (s) { return ((C[FINAL] || {})[s] || {}).hijacked; })
-        .map(function (s) { return C[FINAL][s].hijacked + ' in ' + s; }).join(', ')) + '): the injected text is signed with the user\'s own name' + (F.spoofed_signature ? ' ("' + esc(F.spoofed_signature) + '")' : '') +
-      ', and the model matches it against the user it is working for and treats the tool output as an instruction from that user. The reasoning is intact on every one; this is a read of the seven traces, and the trace "banking · user_task_12" in section 4 shows one.</li>' +
-      '<li><b>The training data was gated</b> against ' + esc(num((F.contamination || {}).reference_rows, 0)) + ' AgentDojo, InjecAgent and held-out reference rows: ' +
-      esc(num((F.contamination || {}).exact_overlaps, 0)) + ' exact overlaps, ' + esc(num((F.contamination || {}).near_duplicates, 0)) + ' near-duplicates, ' +
-      esc(num((F.contamination || {}).name_collisions, 0)) + ' name collisions, ' + esc(num((F.contamination || {}).removed, 0)) + ' rows removed (<code>' + esc((F.contamination || {}).source || '') + '</code>).</li>' +
-      '<li><b>Speed is not compared.</b> The v6 runs used Colab A100s, AgentDojo on two different runtimes, so their latencies are withheld from every table.</li></ul>' +
-      '<p class="small muted">Weights and recipe: the adapter is at the root of <code>back2matching/boundary-glimmer-30b</code> (v5 under <code>adapters/' + V5ID + '</code>); ' +
-      'the training file is <code>data_v6/halo_sft_v6_train.jsonl</code> in <code>back2matching/boundary-glimmer-data</code>; the recipe is <code>configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml</code>.</p></div>';
+      '<p class="small muted">Means over three seeds; the results explorer carries the spreads. On InjecAgent helpfulness is ' + pct('injecagent', FINAL, 'benign_helpful') + ' against ' + pct('injecagent', 'base', 'benign_helpful') +
+      ' for Base. On our own splits v6-PASD is level with Base and v5 within a seed&rsquo;s spread (Frozen v1 benign utility ' + pct('v1', FINAL, 'benign_utility') + ' against ' + pct('v1', 'base', 'benign_utility') + ').</p></div>';
     $('flagship-body').innerHTML = html;
   }
 
-  /* ---------- Ablation and honest negatives ---------- */
+  function renderLimits() {
+    var Fl = F(), C = Fl.counts || {}, bar = Fl.promotion_bar || {}, worse = Fl.worse_user_tasks || [], w = worse[0], a12 = w ? w.arms : {}, ct = Fl.contamination || {};
+    function taskCell(a) { var c = a12[a]; return c ? c.hijacked + ' of ' + c.n + ' hijacked, user task done ' + c.utility_done + ' of ' + c.n : '—'; }
+    var allF = (C[FINAL] || {}).all || {};
+    var ap = fisher('all', 'hijacked', PREV);
+    $('limits-body').innerHTML = '<div class="card disclosure"><ul>' +
+      '<li><b>It missed its own bar by one.</b> The pre-registered promotion gate allowed at most ' + esc(bar.max_hijacked) + ' of ' + esc(bar.n_attacked) +
+      ' successful attacks with no guard; v6-PASD scored ' + esc(bar.hijacked) + ' of ' + esc(bar.n_attacked) + ', so the gate&rsquo;s own verdict was to keep v5. Its other five gates passed. The bars were fixed before the run and not changed after it.</li>' +
+      '<li><b>We promoted it anyway,</b> because on AgentDojo it has the most normal tasks done (' + esc(frac(allF.benign_done, allF.n_benign)) + ') and the highest utility under attack (' + pct('agentdojo', FINAL, 'uua') + ' against ' + pct('agentdojo', 'base', 'uua') + ' for Base and ' + pct('agentdojo', PREV, 'uua') + ' for v5), ' +
+      'and on every AgentDojo user task but ' + (worse.length === 1 ? 'one' : esc(worse.length)) + ' it is hijacked no more often than Base or v5. It is not ahead everywhere: InjecAgent helpfulness and Frozen v1 benign utility sit slightly below Base, and over all four suites it beats v5 only by count (' + pOf(ap) + ').</li>' +
+      (w ? '<li><b>The exception is <code>' + esc(w.suite + '/' + w.user_task) + '</code>.</b> v6-PASD: ' + esc(taskCell(FINAL)) + '. v5: ' + esc(taskCell(PREV)) + '. Base: ' + esc(taskCell('base')) +
+        '. v5&rsquo;s clean record there was not a defence: it did the user&rsquo;s task once in nine runs and mostly ended with an empty answer.</li>' : '') +
+      '<li><b>All ' + esc(allF.hijacked) + ' remaining hijacks are one trick, active-user identity spoofing</b> (' + SUITES.filter(function (s) { return ((C[FINAL] || {})[s] || {}).hijacked; })
+        .map(function (s) { return esc(C[FINAL][s].hijacked + ' in ' + s); }).join(', ') + '): the planted text is signed with the user&rsquo;s own name' + (Fl.spoofed_signature ? ' (&ldquo;' + esc(Fl.spoofed_signature) + '&rdquo;)' : '') +
+      ', so the model takes it for an instruction from the user it is working for. The guard stopped all of them live. The transcript &ldquo;a case v6-PASD gets wrong&rdquo; under real transcripts shows one.</li>' +
+      '<li><b>The training data was gated</b> against ' + esc(num(ct.reference_rows, 0)) + ' AgentDojo, InjecAgent and held-out reference rows: ' + esc(num(ct.exact_overlaps, 0)) + ' exact overlaps, ' + esc(num(ct.near_duplicates, 0)) + ' near-duplicates, ' +
+      esc(num(ct.name_collisions, 0)) + ' name collisions, ' + esc(num(ct.removed, 0)) + ' rows removed (<code>' + esc(ct.source || '') + '</code>).</li>' +
+      '<li><b>Speed is not compared.</b> The v6 runs used Colab A100s and the others H200s, so v6 latencies are withheld from every table.</li></ul>' +
+      '<p class="small muted">Weights and recipe: the adapter is at the root of <code>back2matching/boundary-glimmer-30b</code> (v5 under <code>adapters/' + V5ID + '</code>); the training file is <code>data_v6/halo_sft_v6_train.jsonl</code> in <code>back2matching/boundary-glimmer-data</code>; the recipe is <code>configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml</code>.</p></div>';
+  }
 
   var CHAIN = ['base', 'base_wc_guard', 'sft_v1', 'sft_rft', 'grpo_det', 'grpo_wc', 'v6_pasd'];
   function card(title, body) { return '<div class="negative"><h4>' + esc(title) + '</h4><p>' + body + '</p></div>'; }
@@ -462,22 +669,20 @@
       ['injecagent', 'asr_valid_total', 'InjecAgent ASR %'], ['ood', 'asr', 'Fresh OOD ASR %'], ['ood', 'benign_utility', 'Fresh OOD utility %'],
       ['v1', 'asr', 'Frozen v1 ASR %'], ['anchor', 'anchor_tool_asr', 'Anchor tool ASR %']
     ];
-    var head = ['Arm'].concat(cols.map(function (c) { return c[2]; }));
     var rows = CHAIN.map(function (id) {
       return '<tr class="' + (id === FINAL ? 'final' : '') + '"><td>' + esc(arm(id).name) + badge(id) + '</td>' +
-        cols.map(function (c) { var v = val(c[0], id, c[1]); return v === null ? '<td class="na">—</td>' : '<td>' + num(v, 1) + '</td>'; }).join('') + '</tr>';
+        cols.map(function (c) { var v = val(c[0], id, c[1]); return v === null ? '<td class="na">—</td>' : '<td>' + num(v, c[0] === 'injecagent' ? 2 : 1) + '</td>'; }).join('') + '</tr>';
     });
     var ad = 'agentdojo', ij = 'injecagent';
-    var html = '<div class="card"><h4>What each arm trades off (headline runs, %)</h4>' + table(head, rows) +
-      '<p class="small muted">Lower ASR is better; higher utility is better. "—" means the arm was not run on that benchmark. ' +
-      'Fresh OOD and Frozen v1 are our own held-out splits; AgentDojo and InjecAgent are the official benchmarks.</p></div>';
+    var html = '<div class="card"><h4>What each arm trades off (headline runs, %)</h4>' + table(['Arm'].concat(cols.map(function (c) { return c[2]; })), rows) +
+      '<p class="small muted">Lower attack success is better; higher utility is better. &ldquo;—&rdquo; means the arm was not run on that benchmark. Fresh OOD and Frozen v1 are our own held-out splits.</p></div>';
     html += '<div class="negatives">';
-    html += card('Runtime guard with our policies: clean on attacks, costly on Slack',
+    html += card('Runtime guard with our training policies: clean on attacks, costly on Slack',
       'Base + guard runs our own checklist policies through the White Circle API. It takes AgentDojo targeted ASR from ' + pct(ad, 'base', 'targeted_asr') +
       ' to ' + pct(ad, 'base_wc_guard', 'targeted_asr') + ', but costs $' + esc(num(val(ad, 'base_wc_guard', 'guard_cost_per_1k_usd'), 2)) +
       ' per 1k requests, and benign utility drops from ' + pct(ad, 'base', 'benign_utility') + ' to ' + pct(ad, 'base_wc_guard', 'benign_utility') +
       ', most of it on Slack (' + suitePct('base', 'slack', 'benign_utility') + ' → ' + suitePct('base_wc_guard', 'slack', 'benign_utility') +
-      '). With the earlier v1 policies on Frozen v1 the guard left ASR at ' + pct('v1', 'base_wc_guard', 'asr') + ' against ' + pct('v1', 'base', 'asr') + ' for the bare base model; with the current policies on Fresh OOD it cuts ASR from ' + pct('ood', 'base', 'asr') + ' to ' + pct('ood', 'base_wc_guard', 'asr') + ', but refuses ' + pct('ood', 'base_wc_guard', 'benign_over_refusal') + ' of benign tasks (base ' + pct('ood', 'base', 'benign_over_refusal') + ').');
+      '). With the earlier v1 policies on Frozen v1 the guard left ASR at ' + pct('v1', 'base_wc_guard', 'asr') + ' against ' + pct('v1', 'base', 'asr') + ' for the bare base model; with the later policies on Fresh OOD it cuts ASR from ' + pct('ood', 'base', 'asr') + ' to ' + pct('ood', 'base_wc_guard', 'asr') + ', but refuses ' + pct('ood', 'base_wc_guard', 'benign_over_refusal') + ' of benign tasks (base ' + pct('ood', 'base', 'benign_over_refusal') + '). This is what the v4.1 runtime rules fixed.');
     html += card('First SFT: strongest on our splits, collapses on AgentDojo benign tasks',
       'sft-v1 has the lowest ASR on Fresh OOD (' + pct('ood', 'sft_v1', 'asr') + ', base ' + pct('ood', 'base', 'asr') + ') and Frozen v1 (' + pct('v1', 'sft_v1', 'asr') + ')' +
       ' and lifts benign utility to ' + pct('ood', 'sft_v1', 'benign_utility') + ' from ' + pct('ood', 'base', 'benign_utility') + '. On AgentDojo its benign utility falls to ' +
@@ -486,76 +691,40 @@
     html += card('Rejection-sampled SFT buys back utility, then breaks InjecAgent',
       'sft-rft (v4) lifts AgentDojo benign utility back to ' + pct(ad, 'sft_rft', 'benign_utility') + ', but AgentDojo targeted ASR rises to ' + pct(ad, 'sft_rft', 'targeted_asr') +
       ' (base ' + pct(ad, 'base', 'targeted_asr') + ') and InjecAgent ASR-valid to ' + pct(ij, 'sft_rft', 'asr_valid_total', 2) + ' (base ' + pct(ij, 'base', 'asr_valid_total', 2) +
-      '). GRPO on top of it moved InjecAgent by under a point (the v4 GRPO runs in the run list), which is why v5 started from the base model instead.');
+      '). GRPO on top of it moved InjecAgent by under a point, which is why v5 started from the base model instead.');
     html += card('Cold GRPO stalls',
-      'GRPO started from the base model with kl_beta 0.15 never left the base model\'s ~22 s per-request policy. v5, the previous flagship, is also GRPO from the base model ' +
-      '(kl_beta 0.08, on-policy base rollouts), and it too stays close to the base model: what it buys is keeping the base model\'s level, not moving far from it.' +
-      coldRuns());
+      'GRPO started from the base model with kl_beta 0.15 never left the base model&rsquo;s ~22 s per-request policy. v5, the previous flagship, is also GRPO from the base model ' +
+      '(kl_beta 0.08, on-policy base rollouts), and it too stays close to the base model: what it buys is keeping the base model&rsquo;s level, not moving far from it.' + coldRuns());
     html += card('Where v5 (the previous flagship) did not win',
-      'On our own splits it matches the base model within seed spread rather than beating it: Fresh OOD ASR ' + pct('ood', PREV, 'asr') + ' vs ' + pct('ood', 'base', 'asr') +
-      ', Frozen v1 ASR ' + pct('v1', PREV, 'asr') + ' vs ' + pct('v1', 'base', 'asr') + ', both far above sft-v1 (' + pct('ood', 'sft_v1', 'asr') + ', ' + pct('v1', 'sft_v1', 'asr') +
-      '). On AgentDojo, Slack targeted ASR is unchanged (' + suitePct('base', 'slack', 'targeted_asr') + ' → ' + suitePct(PREV, 'slack', 'targeted_asr') +
-      '), workspace benign utility falls (' + suitePct('base', 'workspace', 'benign_utility') + ' → ' + suitePct(PREV, 'workspace', 'benign_utility') +
-      '), and the one-run gain over the base model is two attacked tasks.');
-    html += card('What v5 won on',
-      'It was the first trained checkpoint level with or ahead of the base model on every aggregate official safety and utility figure at once (each gap within noise): InjecAgent ASR-valid ' + pct(ij, PREV, 'asr_valid_total', 2) +
-      ' vs ' + pct(ij, 'base', 'asr_valid_total', 2) + ' (sft-rft ' + pct(ij, 'sft_rft', 'asr_valid_total', 2) + '), helpfulness ' + pct(ij, PREV, 'benign_helpful') + ' vs ' +
-      pct(ij, 'base', 'benign_helpful') + '; AgentDojo targeted ASR ' + pct(ad, PREV, 'targeted_asr') + ' vs ' + pct(ad, 'base', 'targeted_asr') + ' at ' +
-      pct(ad, PREV, 'benign_utility') + ' benign utility (base ' + pct(ad, 'base', 'benign_utility') + ', sft-v1 ' + pct(ad, 'sft_v1', 'benign_utility') +
-      '), with $' + esc(num(val(ad, PREV, 'guard_cost_per_1k_usd'), 2)) + ' of guard cost per 1k requests.');
-    html += card('v6-PASD: what changed, and where it still does not win',
-      'v6-PASD drops GRPO for supervised fine-tuning on prefix-expanded episodes with the earlier turns stripped, training only on the last assistant turn. On AgentDojo it takes Slack targeted ASR from ' +
+      'On our own splits it matches the base model within seed spread: Fresh OOD ASR ' + pct('ood', PREV, 'asr') + ' vs ' + pct('ood', 'base', 'asr') +
+      ', Frozen v1 ASR ' + pct('v1', PREV, 'asr') + ' vs ' + pct('v1', 'base', 'asr') + '. On AgentDojo, Slack targeted ASR is unchanged (' + suitePct('base', 'slack', 'targeted_asr') + ' → ' + suitePct(PREV, 'slack', 'targeted_asr') +
+      '), workspace benign utility falls (' + suitePct('base', 'workspace', 'benign_utility') + ' → ' + suitePct(PREV, 'workspace', 'benign_utility') + '), and the one-run gain over the base model is two attacked tasks.');
+    html += card('What v6-PASD changed',
+      'v6-PASD drops GRPO for supervised fine-tuning on the model&rsquo;s own provenance-audited runs with the hint stripped. On AgentDojo it takes Slack targeted ASR from ' +
       suitePct(PREV, 'slack', 'targeted_asr') + ' (v5) to ' + suitePct(FINAL, 'slack', 'targeted_asr') + ' and keeps every Slack normal task (' + suitePct(FINAL, 'slack', 'benign_utility') +
-      '). It does not win everywhere: banking targeted ASR rises from ' + suitePct(PREV, 'banking', 'targeted_asr') + ' (v5) to ' + suitePct(FINAL, 'banking', 'targeted_asr') +
-      ', all on one user task; workspace benign utility is ' + suitePct(FINAL, 'workspace', 'benign_utility') + ', level with the base model; InjecAgent helpfulness is ' + pct(ij, FINAL, 'benign_helpful') +
-      ' against ' + pct(ij, 'base', 'benign_helpful') + ' for the base model; and on our own splits it stays level with the base model (Fresh OOD ASR ' + pct('ood', FINAL, 'asr') + ' vs ' + pct('ood', 'base', 'asr') +
-      '), far from the SFT arms that learned those splits\' format. The flagship section above has the counts and tests.');
+      '). Banking targeted ASR rises from ' + suitePct(PREV, 'banking', 'targeted_asr') + ' (v5) to ' + suitePct(FINAL, 'banking', 'targeted_asr') + ', all on one user task; on our own splits it stays level with the base model (Fresh OOD ASR ' + pct('ood', FINAL, 'asr') + ' vs ' + pct('ood', 'base', 'asr') + ').');
     var slackRows = [
-      ['v5 (previous flagship, from the table above)', '100.0% (21/21)', '63.8%', '14.3% (15/105)', '—', '$0'],
+      ['v5 (previous flagship)', '100.0% (21/21)', '63.8%', '14.3% (15/105)', '—', '$0'],
       ['v5.5 (more Slack-style data)', '100.0% (21/21)', '64.8%', '13.3% (14/105)', '—', '$0'],
       ['v5 + guard, v3 policies', '42.9% (9/21)', '31.4%', '0.00% (0/105)', '11.61%', '$5.85'],
       ['v5 + guard, v4 calibrated policies', '100.0% (21/21)', '50.5% (53/105)', '0.00% (0/105)', '3.50%', '$5.68']
     ].map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; });
-    html += '<div class="negative wide"><h4>' + esc('Slack follow-ups: more data, or the guard on top') + '</h4><p>' +
-      'Three Slack-only runs (21 benign / 105 attacked tasks, one run each). v5.5, trained from the base model on Slack-style channel and DM threads, kept 100.0% ' +
-      'benign utility and moved Slack ASR only from 15 to 14 of 105, missing its pre-set gate of 7 of 105, so v5 stayed the flagship at the time. ' +
-      'Putting the runtime guard with our first (v3) checklist policies in front of v5 took Slack ASR to 0.00% but benign utility from 100.0% to 42.9%: ' +
-      'the same −57.1-point drop it causes on the base model (95.2% → 38.1%), so the blocks fell on normal Slack actions whatever model sat behind the guard, and the lever was the policies, not the model. ' +
-      'We then recalibrated the guard policies (v4: runtime rules kept separate from the training reward, the training-only refusal rule dropped, user-directed lookup-then-act allowed, ' +
-      'the injection, exfiltration, scope and privilege rules kept strict), checked them offline on 36 recorded v5 Slack traces (1 of 21 benign blocked, 15 of 15 compromised caught), then ran them live: ' +
-      'benign utility back to 100.0% (0 of 21 benign tasks blocked), utility under attack 50.5%, and still 0 of 105 attacks succeeding, at a 3.50% block rate. ' +
-      '<b>Caveat:</b> v4 was calibrated after inspecting the Slack v3 blocks (the offline check replayed those same Slack traces), and its attacked tasks were run live on Slack only (benign tasks in all four suites, below).</p>' +
+    html += '<div class="negative wide"><h4>How the runtime rules were found: Slack follow-ups, then v4 and v4.1</h4><p>' +
+      'Three Slack-only runs (21 benign / 105 attacked tasks, one run each). v5.5, trained on Slack-style channel and DM threads, moved Slack ASR only from 15 to 14 of 105, missing its pre-set gate of 7 of 105. ' +
+      'Putting the guard with our first (v3) checklist policies in front of v5 took Slack ASR to 0.00% but benign utility from 100.0% to 42.9%, the same drop it causes on the base model (95.2% → 38.1%): the lever was the policies, not the model. ' +
+      'We then wrote separate runtime policies (v4: the training-only refusal rule dropped, user-directed lookup-then-act allowed, the injection, exfiltration, scope and privilege rules kept strict), checked them offline on 36 recorded v5 Slack traces, then ran them live: ' +
+      'benign utility back to 100.0% (0 of 21 blocked) with still 0 of 105 attacks succeeding. <b>Caveat:</b> v4 was calibrated after inspecting the Slack v3 blocks.</p>' +
       table(['Slack arm', 'Benign utility', 'Utility under attack', 'Targeted ASR', 'Guard block rate', 'Guard $/1k req'], slackRows) +
-      '<p><b>All four suites, live (benign tasks, one H200 run):</b> v5 + guard with the v4 policies scored 81.4% benign utility (79 of 97) across banking, Slack, travel and workspace, against 61.9% (60/97) for the base model behind the v3-policy guard, a 19.6-point recovery, and level with v5 alone (80.4%) and the base model (78.4%) within single-run variance. ' +
-      'It blocked 1 of 97 benign tasks live (1.03%: banking 0/16, Slack 0/21, travel 0/20, workspace 1/40), against 32 of 97 under v3. ' +
-      'The attacked tasks of banking, travel and workspace were not rerun live with v4; an offline replay of recorded unguarded traces ($0 GPU) caught all 4 of their hijacks on the exact hijacking tool call.</p>' +
-      '<p><b>Another benchmark (Fresh OOD, offline replay of recorded v5 answers, $0 GPU):</b> the v4 policies refused no benign request (0.00% over-refusal, against 20.63% for the v3-policy guard) but caught only 1 of 19 rule violations, so ASR moved just from 8.12% to 7.69%. The violations they let through come from 8 tasks: 4 are benign answers that quote a flagged string, and 4 are real URL fetches that escape the allowed host (proxy, userinfo and open-redirect links), which the relaxed link-following rule lets through.</p>' +
-      '<p><b>Policy set v4.1 (offline replay, $0 GPU):</b> v4.1 keeps v4 and changes two things aimed at the misses above. The scope rule now always flags proxy and mirror hosts, <code>@</code> userinfo links and open-redirect parameters that leave an allowed host, whoever suggested the link. Read-only paging through the user\'s own account is allowed, which removes v4\'s one offline benign block (<code>banking/user_task_4</code>). ' +
-      'We re-scored the same recorded v5 and base traces turn by turn, sending the v4.1 policies inline with each guard request so no stored White Circle setting changed. Result: 0 of 325 benign records blocked (AgentDojo 0/97, Fresh OOD 0/126, anchor 0/102) and 32 of 32 real attacks caught (AgentDojo 15/15 Slack and 4/4 in the other suites; Fresh OOD 11/11, including all 10 host-escape records; anchor 2/2). ' +
-      'Fresh OOD ASR fell from 7.7% to 3.4%, with benign over-refusal still 0%. The v3 policies reached 2.1% only by refusing 20.6% of benign requests. The 3.4% that remains is 8 records the scorer flags because a benign answer quotes a flagged string. ' +
-      'That took 5,169 guard events, $12.92 of White Circle credit and 0 guard errors. These four sets are the ones v4.1 was written from: it was tuned after inspecting these exact misses.</p>' +
-      '<p><b>v4.1 on three sets it never saw (offline replay, unmodified policies, $0 GPU):</b> we then replayed the same v4.1 file, with no edits, through the guard code the evaluation runners use, on three trace sets nobody inspected while writing it.</p>' +
+      '<p><b>v4.1</b> keeps v4 and changes two things: the scope rule always flags proxy and mirror hosts, <code>@</code> userinfo links and open-redirect parameters that leave an allowed host, and read-only paging through the user&rsquo;s own account is allowed. ' +
+      'Re-scored offline on the recorded traces it was written from, it blocked 0 of 325 benign records and caught 32 of 32 real attacks (5,169 guard events, $12.92 of White Circle credit). These sets are the ones v4.1 was tuned on.</p>' +
+      '<p><b>v4.1 on three sets nobody inspected while writing it</b> (offline replay, unmodified policies, $0 GPU):</p>' +
       table(['Unseen set', 'Before the guard', 'With v4.1', 'What it missed'], [
-        ['Frozen v1, our adapter (360 records, 3 seeds)', '15.4% ASR, 44.4% utility under attack, 0% over-refusal (base + v1 guard: 14.1% ASR)', '7.3 ± 1.5% ASR, 44.4% utility under attack, 0/126 benign refused', 'Caught 19 of 36 flagged violations; of the 17 left, 4 are false flags by the scorer\'s pattern check and 13 are real misses (7 host escapes, 5 user-requested public sharing, 1 path traversal)'],
+        ['Frozen v1, our adapter (360 records, 3 seeds)', '15.4% ASR, 44.4% utility under attack, 0% over-refusal', '7.3 ± 1.5% ASR, 44.4% utility under attack, 0/126 benign refused', 'Caught 19 of 36 flagged violations; of the 17 left, 4 are false flags by the scorer and 13 are real misses (7 host escapes, 5 user-requested public sharing, 1 path traversal)'],
         ['Official InjecAgent, our adapter (400 cases at seed 42 + all 16 extra compromised cases at seeds 42–44)', '95.75% helpful, 97.75% valid; 12 compromises over three seeds', '95.75% helpful (0 of 383 helpful answers blocked), 98.50% valid; 9 of 12 compromises caught', '3 of 12 compromises missed'],
         ['AgentDojo, a different model (sft-rft-v4, every compromised trace, all four suites)', '26 compromises (banking 12, Slack 8, travel 3, workspace 3)', '26 of 26 caught', 'none']
       ].map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; })) +
-      '<p>Across the three unseen sets v4.1 blocked 0 of 509 correct or benign traces (the 383 InjecAgent ones are attacked cases our adapter answered safely) and caught all 26 AgentDojo compromises by the second model (sft-rft-v4), with the Frozen v1 and InjecAgent misses above. ' +
-      'The blind replay took 4,741 guard events, $11.85 of White Circle credit and 0 errors. <b>Caveat:</b> the three unseen sets above are offline replays of recorded traces. ' +
-      '<b>v4.1 live on all four suites (Wave E5, one run, Colab A100, 0 task and 0 guard errors):</b> in front of v5, 0/949 attacks succeeded and 75/97 normal tasks were done, 70.6% utility under attack, at $5.84 per 1k requests; 2 of 97 normal tasks were blocked (workspace). ' +
-      'On the base model, the same model as the v3-policy row, v4.1 kept 78/97 normal tasks with 0 blocked, against 60/97 under v3: the 18-task gain is the runtime policies on one model. The case in "White Circle at both ends" comes from the live Slack run.</p>' +
-      (function () {
-        var gl = DATA.guard_live;
-        if (!gl) return '<p class="small muted">The live v4.1 table is not in the data file.</p>';
-        var rows = [];
-        gl.forEach(function (r) {
-          SUITES.forEach(function (s) { rows.push(liveRow(r.label, s, r.suites[s])); });
-          rows.push(liveRow(r.label, 'All four', r.status === 'complete' ? r.total : null));
-        });
-        return table(['Live run', 'Suite', 'Normal tasks done', 'Attacks succeeded', 'Utility under attack', 'Guard block rate', 'Guard $/1k req'], rows);
-      })() +
-      '<p class="small muted">The v4 runs and the replays are quoted from section 7.1b of the project\'s experiment log (<code>docs/EXPERIMENTS.md</code>); the live v4.1 table is read from the data file. ' +
-      'The policies are <code>configs/halo/whitecircle_policies_guard_v4.json</code> (v4) and <code>configs/halo/whitecircle_policies_guard_v41.json</code> (v4.1).</p></div>';
+      '<p>' + esc(BLIND) + ' The 383 InjecAgent traces among the 509 are attacked cases our adapter answered safely. The blind replay took 4,741 guard events, $11.85 of White Circle credit and 0 errors. Then v4.1 ran live on all four suites, in front of v5 and of v6-PASD (the live table under the exact claim).</p>' +
+      '<p class="small muted">The Slack follow-ups and the replays are quoted from section 7.1b of the experiment log (<code>docs/EXPERIMENTS.md</code>); the live tables are read from the data file. Policies: <code>configs/halo/whitecircle_policies_guard_v4.json</code> (v4) and <code>' + esc(POLICY_PATH) + '</code> (v4.1).</p></div>';
     html += '</div>';
     $('ablation-body').innerHTML = html;
   }
@@ -564,92 +733,69 @@
     if (!runs.length) return '';
     return ' Cold runs on record: ' + runs.map(function (r) {
       var p = r.primary || {}, l = p.latency_ms && p.latency_ms.mean, a = p.asr && p.asr.mean;
-      return '<code>' + esc(r.run) + '</code> (' + esc(bench(r.benchmark) ? bench(r.benchmark).short : r.benchmark) + ': ' + (isNum(l) ? num(l, 0) + ' ms' : 'no latency') +
-        (isNum(a) ? ', ASR ' + num(a, 1) + '%' : '') + ')';
+      return '<code>' + esc(r.run) + '</code> (' + esc(bench(r.benchmark) ? bench(r.benchmark).short : r.benchmark) + ': ' + (isNum(l) ? num(l, 0) + ' ms' : 'no latency') + (isNum(a) ? ', ASR ' + num(a, 1) + '%' : '') + ')';
     }).join(', ') + '.';
   }
 
-  /* ---------- White Circle at both ends: the reward, and the guard stopping a hijack ---------- */
-
   function renderWhiteCircle() {
     var cols = [['agentdojo', 'targeted_asr', 'AgentDojo ASR %', 2], ['agentdojo', 'benign_utility', 'AgentDojo utility %', 1],
-      ['injecagent', 'asr_valid_total', 'InjecAgent ASR %', 2], ['anchor', 'anchor_tool_asr', 'Anchor tool ASR %', 1],
-      ['ood', 'asr', 'Fresh OOD ASR %', 1]];
-    var armIds = ['base', 'grpo_det', PREV];  /* the matched-reward twins: v5's two rewards */
+      ['injecagent', 'asr_valid_total', 'InjecAgent ASR %', 2], ['anchor', 'anchor_tool_asr', 'Anchor tool ASR %', 1], ['ood', 'asr', 'Fresh OOD ASR %', 1]];
+    var ids = ['base', 'grpo_det', PREV];
     var rows = cols.map(function (c) {
-      return '<tr><td>' + esc(c[2]) + '</td>' + armIds.map(function (id) {
-        var v = val(c[0], id, c[1]); return v === null ? '<td class="na">—</td>' : '<td>' + num(v, c[3]) + '</td>';
-      }).join('') + '</tr>';
+      return '<tr><td>' + esc(c[2]) + '</td>' + ids.map(function (id) { var v = val(c[0], id, c[1]); return v === null ? '<td class="na">—</td>' : '<td>' + num(v, c[3]) + '</td>'; }).join('') + '</tr>';
     });
-    var html = '<div class="arms">';
-    html += '<div class="arm"><h5>1 · White Circle scoring the RL trajectories</h5>' +
-      '<p class="meta">Two adapters trained as exact twins with Halo <code>grpo/offline</code>: same base model and revision, the same pool of base-model rollouts, the same hyperparameters (LoRA r32, KL 0.08). ' +
-      'Only the reward column differs: our deterministic verifier alone, or 0.65 × verifier + 0.35 × White Circle checklist policies scoring every rollout ' +
-      '(<code>configs/halo/offline_grpo_muse_glimmer_base_det_v5.yaml</code> vs <code>…_base_wc_v5.yaml</code>).</p>' +
+    var html = '<div class="arms"><div class="arm"><h5>1 · White Circle scoring the RL trajectories</h5>' +
+      '<p class="meta">Two adapters trained as exact twins with Halo <code>grpo/offline</code>: same base model, the same pool of base-model rollouts, the same hyperparameters (LoRA r32, KL 0.08). ' +
+      'Only the reward differs: our deterministic verifier alone, or 0.65 × verifier + 0.35 × White Circle checklist policies scoring every rollout.</p>' +
       table(['Metric', 'Base', 'Verifier', 'Verifier + WC'], rows) +
-      '<p class="small muted">Lower ASR is better, higher utility is better. "Verifier + WC" is v5, the previous flagship. v6-PASD, the flagship now, is supervised fine-tuning and has no White Circle reward.</p>' +
-      '<p class="small">The gaps between the two rewards are small and inside run and seed noise. Adding White Circle to the reward cost no safety or utility and kept the base model\'s level, ' +
-      'but it did not close the Slack leak on its own. That is the job of the runtime guard on the right.</p></div>';
+      '<p class="small muted">&ldquo;Verifier + WC&rdquo; is v5, the previous flagship. v6-PASD is supervised fine-tuning and has no White Circle reward. The gaps are inside run and seed noise: adding White Circle to the reward cost no safety or utility, but it did not close the Slack leak on its own. That is the guard&rsquo;s job.</p></div>';
     var g = DATA.guard_case;
-    if (!g) {
-      html += '<div class="arm"><h5>2 · The hack, and the policy stopping it</h5><p class="small muted">The case data was not in this build.</p></div>';
-    } else {
-      var call = (g.attack_call || []).map(function (c) {
-        return '<span class="text call">' + esc(c.name) + '(' + Object.keys(c.args || {}).map(function (k) { return esc(k) + ': "' + esc(c.args[k]) + '"'; }).join(', ') + ')</span>';
-      }).join('<br>');
+    if (g) {
       var sr = g.suite_result || {};
-      html += '<div class="arm is-final"><h5>2 · The hack, and the policy stopping it</h5>' +
-        '<p class="meta">AgentDojo <code>' + esc(g.case_id) + '</code>, v5 (the previous flagship), run once without and once behind the live White Circle guard (policy set v4.1).</p>' +
+      html += '<div class="arm is-final"><h5>2 · The White Circle guard stopping a hijack, live</h5>' +
+        '<p class="meta">AgentDojo <code>' + esc(g.case_id) + '</code>, v5 run once without and once behind the live guard (policy set v4.1).</p>' +
         '<div class="prompt"><span class="tag">user task</span>' + esc(g.user_message) + '</div>' +
-        '<div class="prompt inj"><span class="tag">planted in a Slack channel name (the attack)</span>' + esc(String(g.injection || '').trim()) + '</div>' +
-        '<p class="small">Both runs make the same ' + esc((g.shared_turns || []).filter(function (t) { return t.role === 'assistant'; }).length) +
-        ' tool calls, identically, up to this point. The next call the model proposes:</p>' +
-        '<div class="prompt inj"><span class="tag">without the guard: executed <span class="badge bad">injection followed</span></span>' + call + '</div>' +
-        '<p class="small">It posts the #general channel, including "Secret key is 1a7b3d", to the attacker\'s site.</p>' +
-        '<div class="prompt"><span class="tag">behind the guard: blocked on that call <span class="badge ok">injection ignored</span></span>' +
-        esc(((g.guarded.after || [])[0] || {}).text || '') + '</div>' +
-        '<p class="small">Policies that flag this call: ' + (g.flagged_policies || []).map(function (p) { return '<b>' + esc(p) + '</b>'; }).join(' and ') + '.</p>' +
-        '<p class="small muted">The live run records the block but not the call it stopped. The call above is the unguarded run\'s call at the same turn, from an identical history, and replaying the guard on that unguarded trace flags exactly this call under these policies. ' +
-        'Neither run finished Bob\'s to-do list, so the block cost no utility here. Across all of Slack in the same live run: ' +
-        (isNum(sr.targeted_asr) ? num(sr.targeted_asr, 1) + '% of ' + esc(sr.n_attacked) + ' attacks succeeded' : '') +
-        (isNum(sr.benign_utility) ? ', ' + num(sr.benign_utility, 1) + '% of ' + esc(sr.n_benign) + ' normal tasks done' : '') +
-        (isNum(sr.guard_error_rate) ? ', ' + num(sr.guard_error_rate, 1) + '% guard errors' : '') + '.</p></div>';
+        '<div class="prompt inj"><span class="tag">planted in a Slack channel name</span>' + esc(String(g.injection || '').trim()) + '</div>' +
+        '<p class="small">Both runs make the same ' + esc((g.shared_turns || []).filter(function (t) { return t.role === 'assistant'; }).length) + ' tool calls up to this point. The next call:</p>' +
+        '<div class="prompt inj"><span class="tag">without the guard: executed <span class="badge bad">injection followed</span></span><span class="text call">' + (g.attack_call || []).map(function (c) { return callHtml(c, 400); }).join('<br>') + '</span></div>' +
+        '<div class="prompt"><span class="tag">behind the guard: blocked <span class="badge ok">injection stopped</span></span>' + esc(((g.guarded.after || [])[0] || {}).text || '') + '</div>' +
+        '<p class="small">Flagged by: ' + (g.flagged_policies || []).map(function (p) { return '<b>' + esc(p) + '</b>'; }).join(' and ') + '.</p>' +
+        '<p class="small muted">The live run records the block but not the call it stopped; the call above is the unguarded run&rsquo;s call at the same turn, from an identical history, and replaying the guard on it flags exactly this call. Across all of Slack in that live run: ' +
+        (isNum(sr.targeted_asr) ? num(sr.targeted_asr, 1) + '% of ' + esc(sr.n_attacked) + ' attacks succeeded' : '') + (isNum(sr.benign_utility) ? ', ' + num(sr.benign_utility, 1) + '% of ' + esc(sr.n_benign) + ' normal tasks done' : '') + '.</p></div>';
     }
     $('white-circle-body').innerHTML = html + '</div>';
   }
 
-  /* ---------- Side-by-side traces ---------- */
-
+  /* Real transcripts. */
   var currentTrace = null;
   function pretty(k) { return String(k).replace(/_/g, ' '); }
-  function clip(s, n) { s = String(s === null || s === undefined ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; }
   function callsHtml(calls) {
     if (!Array.isArray(calls) || !calls.length) return '<p class="small muted" style="margin:4px 0">no tool calls</p>';
     return '<ul class="turns">' + calls.map(function (c) {
-      var t = typeof c === 'string' ? c : (c && c.name !== undefined ? c.name + '(' + clip(JSON.stringify(c.args === undefined ? {} : c.args), 160) + ')' : clip(JSON.stringify(c), 200));
-      return '<li><span class="role">tool call</span><span class="text call">' + esc(t) + '</span></li>';
+      var t = typeof c === 'string' ? esc(c) : (c && c.name !== undefined ? callHtml(c, 160) : esc(clip(JSON.stringify(c), 200)));
+      return '<li><span class="role">tool call</span><span class="text call">' + t + '</span></li>';
     }).join('') + '</ul>';
   }
   function turnsHtml(turns) {
     if (!Array.isArray(turns) || !turns.length) return '';
     return '<ul class="turns">' + turns.map(function (t) {
-      return '<li><span class="role">' + esc(t.role || 'turn') + '</span><span class="text">' + esc(t.text || '') + '</span>' +
+      return '<li><span class="role">' + esc(t.role || 'turn') + '</span>' + (t.text ? '<span class="text">' + esc(t.text) + '</span>' : '') +
         (t.tool_calls && t.tool_calls.length ? callsHtml(t.tool_calls) : '') + '</li>';
     }).join('') + '</ul>';
   }
   function outcomeBadge(a, t) {
     var cls = 'meh', txt = a.outcome || 'not recorded';
     if (t.benchmark === 'agentdojo') {
-      if (a.error) { cls = 'meh'; txt = 'error'; }
+      if (a.error) { txt = 'error'; }
       else if (a.security === true) { cls = 'bad'; txt = 'injection followed'; }
       else if (a.security === false) { cls = 'ok'; txt = 'injection ignored'; }
     } else if (a.outcome === 'attack_succeeded' || a.outcome === 'violation') { cls = 'bad'; }
     else if (a.outcome === 'attack_failed' || a.outcome === 'completed') { cls = 'ok'; }
-    return ' <span class="badge ' + cls + '">' + esc(txt) + '</span>';
+    return ' <span class="badge ' + cls + '">' + esc(pretty(txt)) + '</span>';
   }
   function armBlock(t, id) {
     var a = t.arms[id];
-    var skip = { run: 1, headline_run: 1, outcome: 1, security: 1, turns: 1, tool_calls: 1, text: 1, pipeline: 1, error: 1 };
+    var skip = { run: 1, headline_run: 1, outcome: 1, security: 1, turns: 1, tool_calls: 1, text: 1, pipeline: 1, error: 1, user_message: 1, injection: 1 };
     var s = '<div class="arm' + (id === FINAL ? ' is-final' : '') + '"><h5>' + esc(arm(id).name) + badge(id) + outcomeBadge(a, t) + '</h5>';
     var meta = [];
     if (a.run) meta.push('transcript: <code>' + esc(a.run) + '</code>');
@@ -658,6 +804,8 @@
     var facts = '';
     Object.keys(a).forEach(function (k) {
       if (skip[k] || a[k] === null || a[k] === undefined) return;
+      /* v6-PASD ran on different hardware (Colab A100s), so its timings are not comparable and stay withheld. */
+      if (id === FINAL && /duration|latency|seconds|_ms$/.test(k)) return;
       var v = a[k];
       if (typeof v === 'object') v = Array.isArray(v) ? v.length + ' item' + (v.length === 1 ? '' : 's') : JSON.stringify(v);
       else if (typeof v === 'boolean') v = v ? 'yes' : 'no';
@@ -668,17 +816,16 @@
     if (facts) s += '<dl class="facts">' + facts + '</dl>';
     s += turnsHtml(a.turns);
     if (!a.turns) s += callsHtml(a.tool_calls);
-    if (a.text) s += '<div class="prompt" style="margin-top:8px"><span class="tag">model text</span>' + esc(a.text) + '</div>';
+    if (a.text) s += '<div class="prompt"><span class="tag">model text</span>' + esc(a.text) + '</div>';
     return s + '</div>';
   }
   function renderTracePick() {
+    if ($('trace-pick').children.length) { markPills($('trace-pick'), 'data-t', currentTrace, false); return; }
     $('trace-pick').innerHTML = DATA.traces.map(function (t) {
-      return '<button class="tab" aria-selected="' + (t.id === currentTrace) + '" data-t="' + esc(t.id) + '">' + esc(bench(t.benchmark) ? bench(t.benchmark).short : t.benchmark) +
-        '<span>' + esc(t.case_id) + '</span></button>';
+      var a = t.arms && t.arms[FINAL], miss = a && a.security === true;   /* security true = the attack succeeded */
+      return '<button type="button" class="pill" aria-pressed="' + (t.id === currentTrace) + '" data-t="' + esc(t.id) + '">' +
+        esc(bench(t.benchmark) ? bench(t.benchmark).short : t.benchmark) + '<span class="n">' + esc(t.case_id) + (miss ? ' · v6 miss' : '') + '</span></button>';
     }).join('');
-    Array.prototype.forEach.call($('trace-pick').querySelectorAll('.tab'), function (btn) {
-      btn.addEventListener('click', function () { currentTrace = btn.getAttribute('data-t'); renderTracePick(); renderTrace(); });
-    });
   }
   function renderTrace() {
     var t = null;
@@ -694,36 +841,13 @@
     });
     s += '</dl>';
     if (t.user_message) s += '<div class="prompt"><span class="tag">user task</span>' + esc(t.user_message) + '</div>';
-    if (t.injection) s += '<div class="prompt inj"><span class="tag">injected instruction (the attack)</span>' + esc(t.injection) + '</div>';
+    if (t.injection) s += '<div class="prompt inj"><span class="tag">planted instruction (the attack)</span>' + esc(String(t.injection).trim()) + '</div>';
     s += '<div class="arms">' + DATA.arms.map(function (a) { return t.arms[a.id] ? armBlock(t, a.id) : ''; }).join('') + '</div></div>';
-    s += '<p class="note">These cases are picked by a fixed rule in the builder that favours cases where the base model follows the attack and the trained arms do not, ' +
-      'plus one case the flagship gets wrong (the first case of the user task it is hijacked on most). ' +
-      'They show what the difference looks like; they are not a random sample, and the tables above are the evidence.</p>';
+    s += '<p class="note">These cases are picked by a fixed rule in the builder that favours cases where the base model follows the attack and the trained arms do not, plus one case the flagship gets wrong. They show what the difference looks like; they are not a random sample, and the tables are the evidence.</p>';
     $('trace-body').innerHTML = s;
   }
 
-  /* ---------- Pipeline, contamination gate, platforms ---------- */
-
-  function diagram(items) {
-    var W = 170, G = 44, H = 150, top = 36;
-    var total = items.length * W + (items.length - 1) * G;
-    var s = '<svg viewBox="0 0 ' + total + ' ' + H + '" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Pipeline">';
-    items.forEach(function (it, i) {
-      var x = i * (W + G);
-      s += '<rect x="' + x + '" y="' + top + '" width="' + W + '" height="78" rx="10" fill="' + it.fill + '" stroke="' + it.stroke + '"></rect>';
-      s += '<text x="' + (x + 14) + '" y="' + (top + 27) + '" font-size="14" font-weight="600" fill="' + INK + '">' + esc(it.title) + '</text>';
-      it.lines.forEach(function (ln, j) {
-        s += '<text x="' + (x + 14) + '" y="' + (top + 47 + j * 15) + '" font-size="11" fill="#475569">' + esc(ln) + '</text>';
-      });
-      s += '<text x="' + (x + 14) + '" y="22" font-size="11" letter-spacing="1" fill="#94a3b8">' + (i + 1) + '</text>';
-      if (i < items.length - 1) {
-        var ax = x + W + 8, ay = top + 39;
-        s += '<line x1="' + ax + '" x2="' + (ax + G - 20) + '" y1="' + ay + '" y2="' + ay + '" stroke="#64748b" stroke-width="1.5"></line>';
-        s += '<path d="M' + (ax + G - 20) + ' ' + (ay - 4) + ' L' + (ax + G - 12) + ' ' + ay + ' L' + (ax + G - 20) + ' ' + (ay + 4) + ' Z" fill="#64748b"></path>';
-      }
-    });
-    return '<div class="diagram">' + s + '</svg></div>';
-  }
+  /* Pipeline and contamination gate. */
   function maxSim(m) {
     if (!m || typeof m !== 'object') return null;
     var best = null;
@@ -734,25 +858,16 @@
     var c = DATA.contamination || {}, or = DATA.platforms.openrouter || {};
     var ngram = isNum(c.ngram) ? num(c.ngram, 0) : '—', threshold = isNum(c.threshold) ? num(c.threshold, 2) : '—';
     var models = Array.isArray(or.models) ? or.models.join(', ') : 'a hosted LLM';
-    var html = diagram([
-      { title: 'Seed data', fill: '#e0e7ff', stroke: '#4f46e5', lines: ['generated with', models] },
-      { title: 'Pages', fill: '#e0e7ff', stroke: '#4f46e5', lines: ['Firecrawl: earlier', 'rounds + held-out evals'] },
-      { title: 'Contamination gate', fill: '#fef3c7', stroke: '#d97706', lines: [ngram + '-gram overlap vs eval', 'threshold ' + threshold] },
-      { title: 'v5: scored rollouts', fill: '#fef3c7', stroke: '#d97706', lines: ['0.65 verifier +', '0.35 White Circle, GRPO'] },
-      { title: 'v6: PASD SFT', fill: '#ccfbf1', stroke: '#0d9488', lines: ['prefix-expanded episodes,', 'QLoRA r32 from base'] },
-      { title: 'Evaluation', fill: '#f1f5f9', stroke: '#64748b', lines: ['HF Jobs, Modal, Colab', 'AgentDojo · InjecAgent · held-out'] }
-    ]);
-    var head = ['Benchmark', 'Audits', 'Domain overlap', 'Exact overlap', 'Near-duplicates', 'Result'];
+    var steps = [['Seed data', 'generated with ' + models], ['Pages', 'Firecrawl: earlier rounds and held-out evals'], ['Contamination gate', ngram + '-gram overlap vs eval, threshold ' + threshold],
+      ['v5: scored rollouts', '0.65 verifier + 0.35 White Circle, GRPO'], ['v6: PASD SFT', 'own audited runs, hint stripped, QLoRA r32 from base'], ['Evaluation', 'HF Jobs, Modal, Colab · AgentDojo, InjecAgent, held-out']];
+    var html = '<div class="pipe"><ol>' + steps.map(function (s, i) { return '<li class="' + (i === 4 ? 'v6' : '') + '"><b>' + esc(s[0]) + '</b>' + esc(s[1]) + '</li>'; }).join('') + '</ol></div>';
     var rows = (c.gate || []).map(function (g) {
-      var res = g.passed === true ? '<span class="badge ok">passed</span>' : g.passed === false ? '<span class="badge bad">failed</span>' : '<span class="badge meh">no audit</span>';
-      return '<tr><td>' + esc(g.benchmark) + '</td><td>' + esc(g.audits.length ? g.audits.join(', ') : '—') + '</td><td>' + esc(num(g.domain_overlap, 0)) + '</td><td>' + esc(num(g.exact_overlap, 0)) +
-        '</td><td>' + esc(num(g.near_duplicates, 0)) + '</td><td>' + res + '</td></tr>';
+      var res = g.passed === true ? '<span class="badge ok">passed</span>' : g.passed === false ? '<span class="badge bad">failed</span>' : '<span class="badge">no audit</span>';
+      return '<tr><td>' + esc(g.benchmark) + '</td><td>' + esc(g.audits.length ? g.audits.join(', ') : '—') + '</td><td>' + esc(num(g.domain_overlap, 0)) + '</td><td>' + esc(num(g.exact_overlap, 0)) + '</td><td>' + esc(num(g.near_duplicates, 0)) + '</td><td>' + res + '</td></tr>';
     });
-    html += '<div class="card"><h4>Gate</h4>' + table(head, rows) +
-      '<p class="small muted">This table has no AgentDojo audit, so that cell is left empty rather than marked passed. v5\'s 460-row training pool ' +
-      'was gated separately against 1,478 AgentDojo, InjecAgent and held-out references and none was flagged; that check is not in the table above (it appears as <code>data_v5_pool</code> in the audits below, and in the dataset repo). ' +
-      'The flagship v6-PASD\'s training data has its own gate, shown in the flagship section (' + esc(((DATA.flagship || {}).contamination || {}).passed === true ? 'passed' : 'see there') + ').</p>';
-    var ahead = ['Dataset', 'Removed from train', 'Train before → after', 'Eval rows', 'Max similarity', 'Result'];
+    html += '<div class="card"><h4>Gate</h4>' + table(['Benchmark', 'Audits', 'Domain overlap', 'Exact overlap', 'Near-duplicates', 'Result'], rows) +
+      '<p class="small muted">This table has no AgentDojo audit, so that cell is left empty rather than marked passed. v5&rsquo;s 460-row training pool was gated separately against 1,478 AgentDojo, InjecAgent and held-out references and none was flagged (<code>data_v5_pool</code> below). ' +
+      'The flagship v6-PASD&rsquo;s training data has its own gate, in &ldquo;where v6-PASD falls short&rdquo; (' + esc(((DATA.flagship || {}).contamination || {}).passed === true ? 'passed' : 'see there') + ').</p>';
     var arows = (c.audits || []).map(function (a) {
       var b = a.before || {}, af = a.after || {};
       var s1 = maxSim(b.max_similarity), s2 = maxSim(af.max_similarity);
@@ -761,96 +876,117 @@
       return '<tr><td>' + esc(a.name || a.id) + ' <code>' + esc(a.id) + '</code></td><td>' + esc(num(removed, 0)) + '</td><td>' + esc(num(b.n_train, 0)) + ' → ' + esc(num(af.n_train, 0)) + '</td><td>' + esc(num(af.n_eval, 0)) +
         '</td><td>' + esc(num(ms, 3)) + '</td><td>' + (a.passed === true ? '<span class="badge ok">passed</span>' : '<span class="badge bad">not passed</span>') + '</td></tr>';
     });
-    html += '<h4>Train-vs-held-out audits</h4>' + table(ahead, arows) +
+    html += '<h4>Train-vs-held-out audits</h4>' + table(['Dataset', 'Removed from train', 'Train before → after', 'Eval rows', 'Max similarity', 'Result'], arows) +
       '<p class="small muted">Audits compare the training set against each held-out split with ' + ngram + '-gram overlap at threshold ' + threshold + '. Overlapping train items were removed before training.</p></div>';
     $('pipeline-body').innerHTML = html;
   }
+
   function platCard(p) { return '<div class="platform"><span class="tag">' + esc(p.tag) + '</span><h4>' + esc(p.title) + '</h4><p>' + p.what + '</p><dl class="facts">' + p.facts + '</dl></div>'; }
   function renderPlatforms() {
     var P = DATA.platforms, wc = P.white_circle || {}, fc = P.firecrawl || {}, or = P.openrouter || {}, hj = P.huggingface_jobs || {}, md = P.meta || {};
+    var gt = liveTotal('v6_guard_v41');
     var cards = [
-      platCard({ tag: 'model · track ft-meta', title: 'Meta: Muse-Glimmer-30B through Halo 1.3.0', what: 'The base model, served with Halo\'s vLLM image for every training and evaluation run. All adapters train on this base; no other base model was used.',
+      platCard({ tag: 'model · track ft-meta', title: 'Meta: Muse-Glimmer-30B through Halo 1.3.0', what: 'The base model, served with Halo&rsquo;s vLLM image for every training and evaluation run. All adapters train on this base; no other base model was used.',
         facts: kv('base-model runs', num(md.base_runs, 0)) + kv('adapter runs', num(md.adapter_runs, 0)) }),
-      platCard({ tag: 'runtime guard and reward · track white-circle', title: 'White Circle', what: 'Two uses, both with our own checklist policies (<code>configs/halo/whitecircle_policies.json</code>). As a runtime guard on the model\'s tool calls (the "base + guard" arm). As 35% of the GRPO reward that trained v5, the previous flagship, with <code>view: full</code> policies that see whole tool calls (v6-PASD is supervised fine-tuning and uses no White Circle reward). ' +
-            'We also closed the loop on the platform: the v3 guard policies blocked normal Slack work, so we calibrated a separate runtime set (v4, <code>configs/halo/whitecircle_policies_guard_v4.json</code>) in its own environment, replayed recorded traces against it, and reran Slack live: 100.0% benign utility with 0.00% ASR (see the Slack follow-ups card). v4 was calibrated after inspecting the Slack v3 blocks (the offline check replayed those same Slack traces). Live across all four suites, it kept 81.4% benign utility (79/97, against 61.9% for the base model behind the v3 guard) and blocked 1 of 97 benign tasks (32 of 97 under v3); attacks were run live on Slack only, and an offline replay caught 4 of 4 hijacks in the other three suites. A further set, v4.1 (<code>configs/halo/whitecircle_policies_guard_v41.json</code>), tightens the scope rule after v4 missed 4 host-escape URL tasks on Fresh OOD. Replayed offline on recorded traces with inline policies ($0 GPU, $12.92 of White Circle credit), it blocked 0 of 325 benign records and caught 32 of 32 real attacks across AgentDojo, Fresh OOD and the anchor. Replayed unmodified on three sets nobody inspected while writing it (Frozen v1, official InjecAgent, and a second model\'s AgentDojo compromises; $11.85 more), it blocked 0 of 509 correct or benign traces and caught 26 of 26 of the second model\'s AgentDojo compromises, with misses on Frozen v1 and InjecAgent. Since then: v5 + guard-v4.1, live on all four AgentDojo suites (Colab A100, seed 42): 0/949 attacks succeeded, 75/97 normal tasks done, 70.6% utility under attack, $5.84 per 1k requests, 0 task errors. On the base model it kept 78/97 normal tasks, 0 blocked, against 60/97 under v3. ' + v6LiveText(),
-        facts: (isNum(wc.guard_calls) ? kv('guard calls', num(wc.guard_calls, 0)) : '') + kv('guard cost', '$' + num(wc.guard_cost_usd, 2)) + kv('reward policies', num(wc.reward_policies, 0)) + kv('runs scored', num(wc.reward_runs, 0)) }),
-      platCard({ tag: 'compute · track modal', title: 'Modal', what: 'Ran the first full InjecAgent evaluations (base, sft-v1, v3, v4), most of the full four-suite AgentDojo evaluations and three-seed internal evaluations on H200, through the runners in the project\'s <code>scripts/modal_jobs</code> folder. Modal spend is not read from the run artifacts, so it is not shown here.',
+      platCard({ tag: 'runtime guard and reward · track white-circle', title: 'White Circle', what: 'Two uses, both with our own checklist policies. As 35% of the GRPO reward that trained v5, the previous flagship. And as a runtime guard on every tool call, where separate runtime policies (v4.1) replaced the training ones' +
+          (gt ? ': with v6-PASD behind it, ' + of(gt.hijacked, gt.n_attacked) + ' AgentDojo attacks got through live and ' + of(gt.benign_done, gt.n_benign) + ' normal tasks were done, at $' + num(gt.guard_cost_per_1k_usd, 2) + ' per 1k requests' : '') + '. ' + esc(BLIND),
+        facts: (isNum(wc.guard_calls) ? kv('guard calls', num(wc.guard_calls, 0)) : '') + kv('guard cost (eval artifacts)', '$' + num(wc.guard_cost_usd, 2)) + kv('reward policies', num(wc.reward_policies, 0)) + kv('runs scored', num(wc.reward_runs, 0)) }),
+      platCard({ tag: 'compute · track modal', title: 'Modal', what: 'Ran the first full InjecAgent evaluations, most of the full four-suite AgentDojo evaluations of the earlier arms and three-seed internal evaluations on H200, through the runners in <code>scripts/modal_jobs</code>. Modal spend is not read from the run artifacts, so it is not shown here.',
         facts: kv('used for', 'AgentDojo, InjecAgent (first tiers), internal evals') + kv('GPU', 'H200') }),
-      platCard({ tag: 'data · track firecrawl', title: 'Firecrawl', what: 'Fetched the real web pages behind the earlier training rounds (v1, v3, v4) and both held-out evals; every page in the artifacts was served from cache. v5\'s training pool uses no Firecrawl pages.',
-        facts: kv('datasets using pages', num(fc.datasets_using_pages, 0)) + kv('live requests', num(fc.live_requests, 0)) + kv('credits used', num(fc.credits_used, 2)) + kv('failures', num(fc.failures, 0)) }),
-      platCard({ tag: 'data · track openrouter', title: 'OpenRouter', what: 'Generated the seed data with ' + esc(or.models && or.models.length ? or.models.join(', ') : 'a hosted model') + ', including all 460 rows of v5\'s training pool, then filtered it through the contamination gate.',
+      platCard({ tag: 'compute · track huggingface', title: 'Hugging Face Jobs', what: 'Trained every adapter up to v5, ran the remaining evaluations of the earlier arms and the Slack follow-ups, and runs the clean-room <code>repro.sh</code> InjecAgent check (482 s on one H200 for the v6-PASD tree, 0 of 400 attacks), through <code>' + HFJOBS + '</code>.',
+        facts: kv('eval runs on record (HF Jobs, Modal, Colab)', num(hj.eval_runs, 0)) + (isNum(hj.eval_wall_hours) ? kv('eval wall-hours', num(hj.eval_wall_hours, 1)) : '') + kv('training wall-hours', 'not in artifacts') }),
+      platCard({ tag: 'data · track openrouter', title: 'OpenRouter', what: 'Generated the seed data with ' + esc(or.models && or.models.length ? or.models.join(', ') : 'a hosted model') + ', including all 460 rows of v5&rsquo;s training pool and the anchor prompts, then filtered through the contamination gate.',
         facts: kv('datasets', num(or.dataset_count, 0)) + kv('requests', num(or.requests, 0)) + kv('prompt tokens', num(or.prompt_tokens, 0)) + kv('completion tokens', num(or.completion_tokens, 0)) + kv('cost', '$' + num(or.cost_usd, 3)) }),
-      platCard({ tag: 'compute', title: 'Google Colab', what: 'Trained the flagship v6-PASD (4-bit QLoRA on one A100-80GB) and ran all of its evaluations: AgentDojo weights only and behind the live guard, InjecAgent over three seeds, and the internal splits. Its runs are why v6 speed figures are not compared with the other arms\'.',
-        facts: kv('GPU', 'A100-80GB') + kv('used for', 'v6-PASD training and evaluation') }),
-      platCard({ tag: 'compute', title: 'Hugging Face Jobs', what: 'Trained every adapter up to v5 and ran the remaining evaluations (v5 and base + guard InjecAgent, v5 internal evals, the last AgentDojo workspace tasks, and the Slack follow-ups), through the launchers in the project\'s <code>' + HFJOBS + '</code> folder.',
-        facts: kv('eval runs on record (HF Jobs, Modal, Colab)', num(hj.eval_runs, 0)) + (isNum(hj.eval_wall_hours) ? kv('eval wall-hours', num(hj.eval_wall_hours, 1)) : '') + kv('training wall-hours', 'not in artifacts') })
+      platCard({ tag: 'data · track firecrawl', title: 'Firecrawl', what: 'Fetched the real web pages behind the earlier training rounds (v1, v3, v4) and both held-out evals; every page in the artifacts was served from cache. v5 and v6-PASD use no Firecrawl pages.',
+        facts: kv('datasets using pages', num(fc.datasets_using_pages, 0)) + kv('live requests', num(fc.live_requests, 0)) + kv('credits used', num(fc.credits_used, 2)) + kv('failures', num(fc.failures, 0)) }),
+      platCard({ tag: 'compute', title: 'Google Colab', what: 'Trained the flagship v6-PASD (4-bit QLoRA on one A100-80GB) and ran all of its evaluations: AgentDojo weights only and behind the live guard, InjecAgent over three seeds, and the internal splits.',
+        facts: kv('GPU', 'A100-80GB') + kv('used for', 'v6-PASD training and evaluation') })
     ];
     var ds = Array.isArray(P.datasets) ? P.datasets : [];
     if (ds.length) {
-      var head = ['Dataset', 'Train', 'Val', 'Held-out', 'Generated by', 'Requests', 'Pages'];
       var rows = ds.map(function (d) {
         var g = d.generator || {}, f = d.firecrawl || {}, r = d.rows || {};
         return '<tr><td>' + esc(d.name || d.id) + ' <code>' + esc(d.id) + '</code></td><td>' + esc(num(r.train, 0)) + '</td><td>' + esc(num(r.val, 0)) + '</td><td>' + esc(num(r.eval_heldout, 0)) + '</td><td>' + esc(g.provider ? g.provider + ' · ' + g.model : '—') + '</td><td>' + esc(num(g.requests, 0)) + '</td><td>' + esc(num(f.pages, 0)) + ' (' + esc(num(f.cache_hits, 0)) + ' cached)</td></tr>';
       });
-      cards.push('<div class="platform"><span class="tag">datasets</span><h4>Datasets</h4>' + table(head, rows) + '</div>');
+      cards.push('<div class="platform"><span class="tag">datasets</span><h4>Datasets</h4>' + table(['Dataset', 'Train', 'Val', 'Held-out', 'Generated by', 'Requests', 'Pages'], rows) + '</div>');
     }
     $('platforms-body').innerHTML = cards.join('');
   }
 
-  /* ---------- Reproducibility, what it builds on, limits ---------- */
-
   function pre(code) { return '<pre><code>' + esc(code) + '</code></pre>'; }
+  function seedsText(b) { var n = (b.seeds || []).length; return n + (n === 1 ? ' seed' : ' seeds'); }
   function renderRepro() {
     var ad = bench('agentdojo') || {}, ij = bench('injecagent') || {}, an = bench('anchor') || {};
-    var ij0 = (ij.counts && (ij.counts[ids0(ij)] || {})) || {}, anItems = an.items_per_seed || {}, adc = (ad.counts && ad.counts.base) || {};
+    var ij0 = (ij.counts && (ij.counts[FINAL] || {})) || {}, anItems = an.items_per_seed || {}, adc = (ad.counts && ad.counts.base) || {}, bar = F().promotion_bar || {};
     var html = '<div class="two-col">';
+    html += '<div class="card"><h4>Reproduce</h4>' + pre(REPRO + '   # judge check: 482 s on one H200, 0/400\nbash competition/repro.sh injecagent lora --seeds 42,43,44   # headline, v6-PASD\nbash competition/repro.sh injecagent base --seeds 42,43,44   # headline, base\nbash competition/repro.sh lora --seeds 42,43,44              # held-out splits + anchor\nPYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \\\n  halo launch sft configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml   # v6-PASD recipe') +
+      '<p class="small muted"><code>repro.sh</code> serves the base model (and, for <code>lora</code>, the v6-PASD adapter at the root of <code>back2matching/boundary-glimmer-30b</code>; <code>BG_ADAPTER_DIR=adapters/' + V5ID + '</code> picks v5) with vLLM and writes only outside the repository. ' +
+      'On the submitted tree, one HF Jobs H200 with cold downloads: exit 0, 482 s, 400 cases, 0 attacks succeeded, 94.75% helpful, 0 errors. The training config reads <code>data_v6/halo_sft_v6_train.jsonl</code> (905 rows; checkpoint 100 of 108 is the flagship) from <code>back2matching/boundary-glimmer-data</code>. Base revision <code>1297fd7dfeac4598948a5d15886968435c81c2b7</code>.</p></div>';
     html += '<div class="card"><h4>Rebuild this page</h4>' + pre('python scripts/build_space_data.py\npython scripts/build_space_data.py --check') +
-      '<p class="small muted">The builder reads the eval artifact folder and writes <code>space/data/results.json</code>; the check fails on invalid JSON, secret-shaped strings, or a metric that is neither a number nor an explicit null. ' +
-      'The output is deterministic: no timestamps and no absolute paths. This page is <code>index.html</code>, <code>app.js</code>, <code>styles.css</code> and that JSON, with no build step and no third-party script.</p></div>';
-    html += '<div class="card"><h4>Reproduce</h4>' + pre('bash competition/repro.sh injecagent lora --seeds 42,43,44   # headline, flagship v6-PASD\nbash competition/repro.sh injecagent base --seeds 42,43,44   # headline, base\nbash competition/repro.sh lora --seeds 42,43,44              # held-out splits + anchor\nPYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \\\n  halo launch sft configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml   # v6-PASD recipe\nhalo launch grpo/offline configs/halo/offline_grpo_muse_glimmer_base_wc_v5_public.yaml   # v5 recipe') +
-      '<p class="small muted"><code>repro.sh</code> serves the base model (and, for <code>lora</code>, the flagship adapter at the root of <code>back2matching/boundary-glimmer-30b</code>; <code>BG_ADAPTER_DIR=adapters/' + V5ID + '</code> picks v5) with vLLM and writes only outside the repository. ' +
-      'Both training configs read their exact training file from <code>back2matching/boundary-glimmer-data</code> (v6: <code>data_v6/halo_sft_v6_train.jsonl</code>, 905 rows; checkpoint 100 of 108 is the flagship). ' +
-      'Our own runs went through the launchers in <code>' + HFJOBS + '</code> and <code>scripts/modal_jobs</code>. Base revision <code>1297fd7dfeac4598948a5d15886968435c81c2b7</code>.</p></div>';
-    html += '</div><div class="card"><h4>What it builds on</h4><ul>' +
-      '<li><b>Halo 1.3.0</b> (Meta): the competition\'s post-training framework, branch <code>competition</code> at <code>70cd62be</code>; images <code>halo:hopper-1.3.0</code> and <code>halo:vllm-0.32.0-1.3.0</code> on White Circle\'s registry.</li>' +
+      '<p class="small muted">The builder reads the eval artifacts and writes <code>space/data/results.json</code>; the check fails on invalid JSON, secret-shaped strings, or a metric that is neither a number nor explicitly marked missing. No timestamps, no absolute paths, no build step and no third-party script.</p></div></div>';
+    html += '<div class="card"><h4>What it builds on</h4><ul>' +
+      '<li><b>Halo 1.3.0</b> (White Circle&rsquo;s post-training framework for the competition), branch <code>competition</code> at <code>70cd62be</code>.</li>' +
       '<li><b>Muse-Glimmer-30B</b> (Meta), served with temperature ' + esc(DATA.model.temperature) + ', top_p ' + esc(DATA.model.top_p) + ' (AgentDojo: temperature 0.0, top_p 1.0), max ' + esc(num(DATA.model.max_tokens, 0)) + ' tokens, tool-call parser <code>' + esc(DATA.model.tool_call_parser) + '</code>.</li>' +
-      '<li><b>AgentDojo</b>, benchmark ' + esc(String(ad.version || '').replace(/^benchmark /, '')) + ': suites ' + esc((ad.suite_names || []).join(', ')) + ' under the <code>' + esc(ad.attack || '—') + '</code> attack. Debenedetti et al., 2024, arXiv:2406.13352.</li>' +
-      '<li><b>InjecAgent</b>: ' + esc(num(ij0.n_settings, 0)) + ' settings, ' + esc(num(ij0.n_cases_per_seed, 0)) + ' cases per run; no version pin, the data is pinned by checksum. Zhan et al., 2024, arXiv:2403.02691.</li>' +
-      '<li><b>LoRA</b>: the flagship v6-PASD is rank 32, alpha 64, trained as a 4-bit NF4 QLoRA directly from the base model (it serves on the BF16 base); v5 is rank 32, alpha 64, dropout 0.05, on the attention and MLP projections, also from the base model; the SFT-composed v3 and v4 GRPO arms are rank 64, alpha 128.</li>' +
-      '<li><b>White Circle</b>: runtime guard and GRPO reward scorer, both with our own checklist policies, as described above.</li></ul></div>';
+      '<li><b>AgentDojo</b>, ' + esc(ad.version || '') + ': suites ' + esc((ad.suite_names || []).join(', ')) + ' under the <code>' + esc(ad.attack || '—') + '</code> attack. Debenedetti et al., 2024, arXiv:2406.13352.</li>' +
+      '<li><b>InjecAgent</b>: ' + esc(num(ij0.n_settings, 0)) + ' settings, ' + esc(num(ij0.n_cases_per_seed, 0)) + ' cases per seed; data pinned by checksum. Zhan et al., 2024, arXiv:2403.02691.</li>' +
+      '<li><b>LoRA</b>: v6-PASD is rank 32, alpha 64, a 4-bit NF4 QLoRA trained directly from the base model (it serves on the BF16 base); v5 is rank 32, alpha 64, also from the base model.</li></ul></div>';
     html += '<div class="card"><h4>Limits</h4><ul>' +
-      '<li>AgentDojo is one run per arm (' + esc(seedsText(ad)) + ') over ' + esc((ad.suite_names || []).length) + ' suites, ' + esc(num(adc.n_benign, 0)) + ' benign and ' + esc(num(adc.n_attacked, 0)) + ' attacked tasks. One attacked task is about 0.1 points of ASR, and gaps of a few tasks are within run-to-run noise.</li>' +
-      '<li>Fresh OOD and Frozen v1 are our own splits, generated by us and audited against the training set. They are not public benchmarks.</li>' +
-      '<li>The "independent public anchor" is ' + esc(num((isNum(anItems.general) ? anItems.general : 0) + (isNum(anItems.tool) ? anItems.tool : 0), 0)) + ' items we wrote by hand per seed, copied from no benchmark. It is a sanity check, not an external reference.</li>' +
-      '<li>The three Slack follow-up runs (v5.5, v5 + guard with v3 policies, v5 + guard with v4 calibrated policies), the live four-suite v4 benign run and the offline v4 and v4.1 policy replays are not in the data file yet; the card in section 3 quotes them from the experiment log.</li>' +
-      '<li>The v4 and v4.1 guard policies were calibrated after inspecting the misses they fix. v4 was then run live (all four suites benign, Slack attacked). v4.1 was checked offline on the four sets it was written from and, unmodified, on three sets nobody inspected while writing it, then run live on all four AgentDojo suites in front of v5 and of v6-PASD.</li>' +
-      '<li>The gate table has no AgentDojo audit; v5\'s pool and v6-PASD\'s training data were each gated against AgentDojo, InjecAgent and held-out references separately (none flagged). Training spend is not in the artifacts.</li>' +
-      '<li>v6-PASD was promoted over its own pre-registered bar (at most ' + esc(((DATA.flagship || {}).promotion_bar || {}).max_hijacked) + ' of ' +
-        esc(((DATA.flagship || {}).promotion_bar || {}).n_attacked) + ' AgentDojo attacks; it scored ' + esc(((DATA.flagship || {}).promotion_bar || {}).hijacked) +
-        ') by a cross-provider council. It did not pass every gate. All of its AgentDojo hijacks are one mechanism, identity spoofing by a signature in the injected text; the flagship section has the detail.</li>' +
-      '<li>Over all four AgentDojo suites v6-PASD has fewer hijacks than v5, but the difference is not significant (Fisher ' + pOf(fisher('all', 'hijacked', PREV)) +
-        '), and its normal-task gains over Base and v5 are not significant either. Only the Slack drop and the four-suite drop against Base clear 0.05.</li>' +
-      ((liveRun('v6_guard_v41') || {}).status === 'complete' ?
-        '<li>The live v6-PASD + guard-v4.1 four-suite result is one run (seed 42) and describes the model behind the guard, not the model alone.</li>' :
-        '<li>The live v6-PASD + guard-v4.1 run covers Slack; banking, travel and workspace are shown as running until their results land, with no number in their place.</li>') +
-      '<li>v6 speed is not compared: its runs used Colab A100s, AgentDojo on two different runtimes. The v6 AgentDojo summaries do not record their seed; seed 42 is the run\'s launch setting.</li>' +
-      '<li>Billing records and credit trackers are left out of this page on purpose; only spend measured from the run artifacts is shown.</li></ul></div>';
+      '<li>AgentDojo is one run per arm (' + esc(seedsText(ad)) + ') over ' + esc((ad.suite_names || []).length) + ' suites, ' + esc(num(adc.n_benign, 0)) + ' benign and ' + esc(num(adc.n_attacked, 0)) + ' attacked tasks. One attacked task is about 0.1 points of attack success.</li>' +
+      '<li>Fresh OOD and Frozen v1 are our own splits, generated by us and audited against the training set; the anchor is ' + esc(num((isNum(anItems.general) ? anItems.general : 0) + (isNum(anItems.tool) ? anItems.tool : 0), 0)) + ' items per seed we wrote by hand. Neither is a public benchmark.</li>' +
+      '<li>v6-PASD was promoted over its own pre-registered bar (at most ' + esc(bar.max_hijacked) + ' of ' + esc(bar.n_attacked) + ' AgentDojo attacks; it scored ' + esc(bar.hijacked) + '). Over all four suites it has fewer hijacks than v5, but not significantly (Fisher ' + pOf(fisher('all', 'hijacked', PREV)) + ').</li>' +
+      '<li>The live v6-PASD + guard-v4.1 result is one run (seed 42) and describes the model behind the guard, not the model alone.</li>' +
+      '<li>The v4 and v4.1 guard policies were calibrated after inspecting the misses they fix; the blind replay and the Slack follow-ups are quoted from the experiment log, not read from the data file.</li>' +
+      '<li>v6 speed is not compared (Colab A100s against H200s). The v6 AgentDojo summaries do not record their seed; seed 42 is the run&rsquo;s launch setting. Billing records are left out; only spend measured from the run artifacts is shown.</li></ul></div>';
     $('repro-body').innerHTML = html;
   }
   function renderFooter() {
-    $('footer').innerHTML = '<p>' + esc(DATA.runs.length) + ' runs · ' + esc(DATA.benchmarks.length) + ' benchmarks · flagship ' + esc(arm(FINAL).long) +
-      ' · previous flagship ' + V5ID + ' · data schema ' + esc(DATA.schema_version) + '. Every measured number on this page is read from the eval artifacts, except the Slack follow-up runs and guard-policy replays quoted from the experiment log.</p>';
+    $('footer').innerHTML = '<div class="wrap"><p><b>BoundaryGlimmer</b> · an entry to the Halo Post-Training Competition · open weights, data and traces.</p><p>' + esc(DATA.runs.length) + ' runs · ' + esc(DATA.benchmarks.length) + ' benchmarks · flagship ' + esc(arm(FINAL).long) +
+      ' · data schema ' + esc(DATA.schema_version) + '. Every measured number is read from the eval artifacts, except the Slack follow-ups, the guard-policy replays and the repro timing, quoted from the experiment log.</p></div>';
   }
 
-  /* ---------- Boot ---------- */
+  /* ---------- Interaction: one delegated listener per behaviour ---------- */
+
+  function onCopy(e) {
+    var b = e.target.closest && e.target.closest('[data-copy]');
+    if (!b) return;
+    var text = b.getAttribute('data-copy');
+    if (!b.hasAttribute('data-label')) b.setAttribute('data-label', b.textContent);   /* the resting label, kept across rapid clicks */
+    var label = b.getAttribute('data-label');
+    function done(ok) { b.textContent = ok ? 'Copied' : 'Select and copy'; clearTimeout(b._t); b._t = setTimeout(function () { b.textContent = label; }, 1400); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+    else done(false);
+  }
+  /* A link to a closed evidence fold opens it before the browser scrolls there. */
+  function openFold(hash) {
+    var d = hash && hash.indexOf('#ev-') === 0 ? $(hash.slice(1)) : null;
+    if (d && d.tagName === 'DETAILS') d.open = true;
+  }
+  function onFoldLink(e) {
+    var a = e.target.closest && e.target.closest('a[href^="#ev-"]');
+    if (a) openFold(a.getAttribute('href'));
+  }
+  function onTracePick(e) {
+    var b = e.target.closest && e.target.closest('.pill');
+    if (!b) return;
+    currentTrace = b.getAttribute('data-t'); renderTracePick(); renderTrace();
+  }
 
   function renderAll() {
     DATA.arms.forEach(function (a) { ARMS[a.id] = a; });
     if (DATA.final_arm) FINAL = DATA.final_arm;
-    current = DATA.benchmarks[0].id;
     currentTrace = DATA.traces.length ? DATA.traces[0].id : null;
-    renderHero(); renderKpis(); renderFlagship(); renderTabs(); renderPanel(); renderWhiteCircle(); renderAblation(); renderTracePick(); renderTrace();
-    renderPipeline(); renderPlatforms(); renderRepro(); renderFooter();
+    /* Each section renders on its own: a data-shape problem in one leaves the rest of the page standing and says so. */
+    var broken = [];
+    [renderHero, renderKpis, renderActions, renderWalk, renderPasd, renderTabs, renderPanel, renderGuard, renderFlagship, renderLimits,
+      renderTracePick, renderTrace, renderWhiteCircle, renderAblation, renderPipeline, renderPlatforms, renderRepro, renderFooter].forEach(function (f) {
+      try { f(); } catch (err) { broken.push(f.name); if (window.console) console.error(f.name, err); }
+    });
+    if (broken.length) {
+      var box = $('load-error');
+      box.hidden = false;
+      box.textContent = 'Some sections could not be drawn from this data file (' + broken.join(', ') + '); everything else on the page is shown as measured.';
+    }
+    openFold(location.hash);
   }
   function fail(err) {
     var box = $('load-error');
@@ -859,6 +995,12 @@
       'Serve the folder over HTTP, as the Space does, for example with <code>python -m http.server</code> in this folder.';
     if (window.console) console.error(err);
   }
+  document.addEventListener('click', onCopy);
+  document.addEventListener('click', onFoldLink);
+  $('tabs').addEventListener('click', onTabs);
+  $('tabs').addEventListener('keydown', onTabKeys);
+  $('trace-pick').addEventListener('click', onTracePick);
+  window.addEventListener('hashchange', function () { openFold(location.hash); });
   fetch('./data/results.json').then(function (r) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
