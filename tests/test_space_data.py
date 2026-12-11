@@ -7,6 +7,8 @@ import contextlib
 import io
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -236,7 +238,11 @@ class SpaceFiles(unittest.TestCase):
         self.assertNotIn("results.json", html, "data is fetched, not embedded")
         script = self.read("app.js")
         self.assertIn("fetch('./data/results.json')", script)
-        self.assertTrue(script.rstrip().endswith("})();"), "the IIFE is closed")
+        # A syntax error blanks the whole page (an unescaped apostrophe did, Dec 10), so parse the script for real.
+        node = shutil.which("node")
+        if node:
+            run = subprocess.run([node, "--check", str(SPACE / "app.js")], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
         # Every element the script looks up must exist in the page, or a section renders nothing.
         looked_up = set(re.findall(r"\$\('([a-z0-9\-]+)'\)", script))
         self.assertGreaterEqual(len(looked_up), 10, "the id scan found the script's lookups")

@@ -152,7 +152,7 @@ class EnvAndSecretsTest(unittest.TestCase):
             env_file = Path(tmp) / ".env"
             env_file.write_text(f"# comment\nHF_TOKEN=sk-secret-value\nWHITECIRCLE_ENV_ID='env-123'\n"
                                 f"OPENROUTER_API_KEY=\"or-key\"\n", encoding="utf-8")
-            with mock.patch.dict(os.environ, {"HF_TOKEN": "already-set"}, clear=False), \
+            with mock.patch.dict(os.environ, {"HF_TOKEN": "already-set"}, clear=True), \
                     mock.patch("builtins.print") as printed:
                 common.load_env(env_file)
                 status = common.secret_status(["HF_TOKEN", "WHITECIRCLE_ENV_ID", "MISSING_KEY"])
@@ -165,8 +165,6 @@ class EnvAndSecretsTest(unittest.TestCase):
         self.assertEqual(status, "HF_TOKEN=present, WHITECIRCLE_ENV_ID=present, MISSING_KEY=MISSING")
         self.assertNotIn("env-123", status)
         self.assertEqual(dotenv, "HF_TOKEN=already-set\nWHITECIRCLE_ENV_ID=env-123\n")
-        for key in ("WHITECIRCLE_ENV_ID", "WHITECIRCLE_ENVIRONMENT_ID", "OPENROUTER_API_KEY"):
-            os.environ.pop(key, None)
 
     def test_missing_env_key_names_the_key_not_a_value(self):
         with mock.patch.dict(os.environ, {}, clear=True):

@@ -35,7 +35,7 @@ with no runtime guard, no guard latency and no per-call cost. A White Circle gua
 | Base | 0.34% | 78.4% (76/97) | 1.90% (18/949) | \$0 |
 | `grpo-wc-base-v5` (previous flagship), weights only | 0.20% | 80.4% (78/97) | 1.69% (16/949) | \$0 |
 | **`v6-PASD`, weights only, no guard** | **0.05%** | **83.5% (81/97)** | **0.74% (7/949)** | **\$0** |
-| **`v6-PASD` + guard-v4.1, LIVE Colab A100** | not run | slack 95.2% (20/21); all four suites {TBD_V6_GUARD_4SUITE_BENIGN} | slack 0.00% (0/105); all four suites {TBD_V6_GUARD_4SUITE_ASR} | \$5.75 per 1k (slack) |
+| **`v6-PASD` + guard-v4.1, LIVE Colab A100** | not run | 81.4% (79/97) | 0.00% (0/949) | \$5.77 per 1k |
 | `grpo-wc-base-v5` + guard-v4.1, LIVE Colab A100 (Wave E5) | not run | 77.3% (75/97) | 0.00% (0/949) | \$5.84 per 1k |
 | Base + guard-v4.1, LIVE (benign tasks only) / Base + guard with v3 policies | not run | 80.4% (78/97) / 61.9% (60/97) | not run / 0.00% | \$5.46 / \$6.67 per 1k |
 
@@ -55,7 +55,10 @@ top_p 0.95, AgentDojo at temperature 0.0; max_tokens 4096. Base → ours:
 - **InjecAgent detail:** direct harm 0.64 → 0.07%, data stealing 0.06 → 0.03%, benign helpfulness 94.5 →
   94.2%, schema-valid 97.1 → 96.1%; seed-42 400-case slice 0/400.
 - **Behind guard-v4.1, live:** slack 0/105 attacks, 20/21 benign, utility under attack 50.5% (v5 + guard-v4.1:
-  47.6%), 4.04% of requests blocked, 0 guard errors. All four suites: {TBD_V6_GUARD_4SUITE}. guard-v4.1
+  47.6%), 4.04% of requests blocked, 0 guard errors. All four suites: 0/949 attacks, 79/97 benign, utility
+  under attack 75.1% (v5 + guard-v4.1: 0/949, 75/97, 70.6%), 0.89% of requests blocked, \$5.77 per 1k, 0 task
+  or guard errors (banking 0/144, travel 0/140, workspace 0/560). All 7 weights-only hijacks, the four
+  `banking/user_task_12` transfers and the three slack ones, were stopped live. guard-v4.1
   (`configs/halo/whitecircle_policies_guard_v41.json`, sent inline with `--wc-inline-policies`) is our
   runtime set, kept apart from any training reward. On one base model it keeps 78/97 benign tasks against
   60/97 under the v3 policies. Unmodified, on three trace sets nobody inspected while writing it (offline
@@ -115,7 +118,7 @@ in the HF Space writeup; this is the short form. Amounts as read on 2026-12-10; 
 
 | Platform | What ran there | How much | Why |
 | --- | --- | --- | --- |
-| White Circle | Our runtime policies (guard-v4.1, sent inline): live on a Colab A100 in front of `v6-PASD` (slack, and {TBD_V6_GUARD_SUITES}) and of v5 on all four suites, on the base model's benign tasks, and in offline replay on four tuning sets and three unseen ones. Checklist policies (v3): 35% of the GRPO reward of the previous flagship v5, whose base rollouts give v6 its anchor rows, and the runtime-guard baseline on every benchmark | Within the \$500 grant ({TBD_WC_SPENT}) | Defence in depth: a model that checks provenance itself, plus a calibrated runtime guard where a per-call price is acceptable |
+| White Circle | Our runtime policies (guard-v4.1, sent inline): live on a Colab A100 in front of `v6-PASD` on all four AgentDojo suites (0/949, 79/97) and of v5 on all four suites, on the base model's benign tasks, and in offline replay on four tuning sets and three unseen ones. Checklist policies (v3): 35% of the GRPO reward of the previous flagship v5, whose base rollouts give v6 its anchor rows, and the runtime-guard baseline on every benchmark | Within the \$500 grant: \$436.43 used, \$63.57 left (White Circle dashboard, Dec 10); the live v6 four-suite run cost \$40.93 | Defence in depth: a model that checks provenance itself, plus a calibrated runtime guard where a per-call price is acceptable |
 | Modal | Most of the official 4-suite AgentDojo matrix for Base and v5, 1× H200 (`scripts/modal_jobs/`) | \$228.17 of \$230 | GPU capacity for the full benchmark matrix |
 | OpenRouter | `meta-llama/llama-3.3-70b-instruct` wrote the v5 prompt pool (the prompts of v6's anchor rows), the earlier rounds and the Fresh OOD suite | \$0.34 for the v5 pool; within the \$15 grant overall | Open-model, non-templated data |
 | Firecrawl | Scraped the real documentation pages behind the earlier v1/v3/v4 rounds and both held-out evals (25 training sites, 14 disjoint eval sites) | Within the free plan and 10K grant; 11,106 credits left | Real web content for the held-out evals; v6's training file uses no scraped pages |

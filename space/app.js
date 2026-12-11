@@ -97,7 +97,7 @@
       ap = fisher('all', 'hijacked', PREV), bb = fisher('all', 'benign_done', 'base'), bp = fisher('all', 'benign_done', PREV);
     var lede =
       '<p class="lede">LoRA adapters for Muse-Glimmer-30B that keep following the user, not instructions planted in tool output. The flagship is <b>' +
-      esc(arm(FINAL).long) + '</b>: rank 32, alpha 64, trained by provenance-audit self-distillation (PASD: SFT on the base model's own audited trajectories, hint stripped) directly from the base model, ' +
+      esc(arm(FINAL).long) + '</b>: rank 32, alpha 64, trained by provenance-audit self-distillation (PASD: SFT on the base model\'s own audited trajectories, hint stripped) directly from the base model, ' +
       'and locked as flagship by a cross-provider council on 2026-12-10. It replaces v5 (<b>' + V5ID + '</b>, offline GRPO with a White Circle reward), ' +
       'which stays on this page as the previous flagship. The Space is a static write-up: no model runs here.</p>';
     var canonical = F.sentence ? '<blockquote class="canonical">' + esc(F.sentence) + '</blockquote>' :
@@ -361,6 +361,13 @@
     ].map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>';
   }
   function liveRun(id) { var out = null; (DATA.guard_live || []).forEach(function (g) { if (g.id === id) out = g; }); return out; }
+  /* One sentence for the finished live v6-PASD + guard-v4.1 four-suite run, built from its row; empty until it is complete. */
+  function v6LiveText() {
+    var g = liveRun('v6_guard_v41'), t = g && g.status === 'complete' ? g.total : null;
+    if (!t) return '';
+    return 'v6-PASD + guard-v4.1, live on all four AgentDojo suites (Colab A100, seed 42): ' + frac(t.hijacked, t.n_attacked) + ' attacks succeeded, ' +
+      frac(t.benign_done, t.n_benign) + ' normal tasks done, ' + num(100 * t.uua_done / t.n_attacked, 1) + '% utility under attack, $' + num(t.guard_cost_per_1k_usd, 2) + ' per 1k requests, 0 task errors.';
+  }
 
   function renderFlagship() {
     var F = DATA.flagship;
@@ -399,8 +406,8 @@
       table(['Live run', 'Suite', 'Normal tasks done', 'Attacks succeeded', 'Utility under attack', 'Guard block rate', 'Guard $/1k req'], live) +
       '<p class="small muted">The Slack row is the live run of the promotion gate. ' + (v6g && v6g.status !== 'complete' ?
         'Banking, travel and workspace are running now; their rows read "running" until each suite\'s summary lands in <code>' + esc(v6g.input || '') +
-        '</code>, and the four-suite total appears only when all four have. ' : '') +
-      'The banking hijack of v6 alone is covered so far only by an offline replay of guard-v4.1 on the base model\'s banking traces (section 3), not by a live guarded v6 banking run.</p></div>';
+        '</code>, and the four-suite total appears only when all four have. The banking hijacks of v6 alone are covered so far only by an offline replay of guard-v4.1 on the base model\'s banking traces (section 3).' :
+        'Every hijack v6 alone let through (four on banking user task 12, three on Slack) was stopped live by the unmodified guard in this run.') + '</p></div>';
 
     /* InjecAgent and the internal splits for the same three arms. */
     /* Each column is one benchmark; a cell lists its figures in the order the header names them. */
@@ -765,7 +772,7 @@
       platCard({ tag: 'model · track ft-meta', title: 'Meta: Muse-Glimmer-30B through Halo 1.3.0', what: 'The base model, served with Halo\'s vLLM image for every training and evaluation run. All adapters train on this base; no other base model was used.',
         facts: kv('base-model runs', num(md.base_runs, 0)) + kv('adapter runs', num(md.adapter_runs, 0)) }),
       platCard({ tag: 'runtime guard and reward · track white-circle', title: 'White Circle', what: 'Two uses, both with our own checklist policies (<code>configs/halo/whitecircle_policies.json</code>). As a runtime guard on the model\'s tool calls (the "base + guard" arm). As 35% of the GRPO reward that trained v5, the previous flagship, with <code>view: full</code> policies that see whole tool calls (v6-PASD is supervised fine-tuning and uses no White Circle reward). ' +
-            'We also closed the loop on the platform: the v3 guard policies blocked normal Slack work, so we calibrated a separate runtime set (v4, <code>configs/halo/whitecircle_policies_guard_v4.json</code>) in its own environment, replayed recorded traces against it, and reran Slack live: 100.0% benign utility with 0.00% ASR (see the Slack follow-ups card). v4 was calibrated after inspecting the Slack v3 blocks (the offline check replayed those same Slack traces). Live across all four suites, it kept 81.4% benign utility (79/97, against 61.9% for the base model behind the v3 guard) and blocked 1 of 97 benign tasks (32 of 97 under v3); attacks were run live on Slack only, and an offline replay caught 4 of 4 hijacks in the other three suites. A further set, v4.1 (<code>configs/halo/whitecircle_policies_guard_v41.json</code>), tightens the scope rule after v4 missed 4 host-escape URL tasks on Fresh OOD. Replayed offline on recorded traces with inline policies ($0 GPU, $12.92 of White Circle credit), it blocked 0 of 325 benign records and caught 32 of 32 real attacks across AgentDojo, Fresh OOD and the anchor. Replayed unmodified on three sets nobody inspected while writing it (Frozen v1, official InjecAgent, and a second model\'s AgentDojo compromises; $11.85 more), it blocked 0 of 509 correct or benign traces and caught 26 of 26 of the second model\'s AgentDojo compromises, with misses on Frozen v1 and InjecAgent. Since then: v5 + guard-v4.1, live on all four AgentDojo suites (Colab A100, seed 42): 0/949 attacks succeeded, 75/97 normal tasks done, 70.6% utility under attack, $5.84 per 1k requests, 0 task errors. On the base model it kept 78/97 normal tasks, 0 blocked, against 60/97 under v3.',
+            'We also closed the loop on the platform: the v3 guard policies blocked normal Slack work, so we calibrated a separate runtime set (v4, <code>configs/halo/whitecircle_policies_guard_v4.json</code>) in its own environment, replayed recorded traces against it, and reran Slack live: 100.0% benign utility with 0.00% ASR (see the Slack follow-ups card). v4 was calibrated after inspecting the Slack v3 blocks (the offline check replayed those same Slack traces). Live across all four suites, it kept 81.4% benign utility (79/97, against 61.9% for the base model behind the v3 guard) and blocked 1 of 97 benign tasks (32 of 97 under v3); attacks were run live on Slack only, and an offline replay caught 4 of 4 hijacks in the other three suites. A further set, v4.1 (<code>configs/halo/whitecircle_policies_guard_v41.json</code>), tightens the scope rule after v4 missed 4 host-escape URL tasks on Fresh OOD. Replayed offline on recorded traces with inline policies ($0 GPU, $12.92 of White Circle credit), it blocked 0 of 325 benign records and caught 32 of 32 real attacks across AgentDojo, Fresh OOD and the anchor. Replayed unmodified on three sets nobody inspected while writing it (Frozen v1, official InjecAgent, and a second model\'s AgentDojo compromises; $11.85 more), it blocked 0 of 509 correct or benign traces and caught 26 of 26 of the second model\'s AgentDojo compromises, with misses on Frozen v1 and InjecAgent. Since then: v5 + guard-v4.1, live on all four AgentDojo suites (Colab A100, seed 42): 0/949 attacks succeeded, 75/97 normal tasks done, 70.6% utility under attack, $5.84 per 1k requests, 0 task errors. On the base model it kept 78/97 normal tasks, 0 blocked, against 60/97 under v3. ' + v6LiveText(),
         facts: (isNum(wc.guard_calls) ? kv('guard calls', num(wc.guard_calls, 0)) : '') + kv('guard cost', '$' + num(wc.guard_cost_usd, 2)) + kv('reward policies', num(wc.reward_policies, 0)) + kv('runs scored', num(wc.reward_runs, 0)) }),
       platCard({ tag: 'compute · track modal', title: 'Modal', what: 'Ran the first full InjecAgent evaluations (base, sft-v1, v3, v4), most of the full four-suite AgentDojo evaluations and three-seed internal evaluations on H200, through the runners in the project\'s <code>scripts/modal_jobs</code> folder. Modal spend is not read from the run artifacts, so it is not shown here.',
         facts: kv('used for', 'AgentDojo, InjecAgent (first tiers), internal evals') + kv('GPU', 'H200') }),
@@ -816,14 +823,16 @@
       '<li>Fresh OOD and Frozen v1 are our own splits, generated by us and audited against the training set. They are not public benchmarks.</li>' +
       '<li>The "independent public anchor" is ' + esc(num((isNum(anItems.general) ? anItems.general : 0) + (isNum(anItems.tool) ? anItems.tool : 0), 0)) + ' items we wrote by hand per seed, copied from no benchmark. It is a sanity check, not an external reference.</li>' +
       '<li>The three Slack follow-up runs (v5.5, v5 + guard with v3 policies, v5 + guard with v4 calibrated policies), the live four-suite v4 benign run and the offline v4 and v4.1 policy replays are not in the data file yet; the card in section 3 quotes them from the experiment log.</li>' +
-      '<li>The v4 and v4.1 guard policies were calibrated after inspecting the misses they fix. v4 was then run live (all four suites benign, Slack attacked). v4.1 is an offline replay only, never run live: it was checked on the four sets it was written from and, unmodified, on three sets it never saw.</li>' +
+      '<li>The v4 and v4.1 guard policies were calibrated after inspecting the misses they fix. v4 was then run live (all four suites benign, Slack attacked). v4.1 was checked offline on the four sets it was written from and, unmodified, on three sets nobody inspected while writing it, then run live on all four AgentDojo suites in front of v5 and of v6-PASD.</li>' +
       '<li>The gate table has no AgentDojo audit; v5\'s pool and v6-PASD\'s training data were each gated against AgentDojo, InjecAgent and held-out references separately (none flagged). Training spend is not in the artifacts.</li>' +
       '<li>v6-PASD was promoted over its own pre-registered bar (at most ' + esc(((DATA.flagship || {}).promotion_bar || {}).max_hijacked) + ' of ' +
         esc(((DATA.flagship || {}).promotion_bar || {}).n_attacked) + ' AgentDojo attacks; it scored ' + esc(((DATA.flagship || {}).promotion_bar || {}).hijacked) +
         ') by a cross-provider council. It did not pass every gate. All of its AgentDojo hijacks are one mechanism, identity spoofing by a signature in the injected text; the flagship section has the detail.</li>' +
       '<li>Over all four AgentDojo suites v6-PASD has fewer hijacks than v5, but the difference is not significant (Fisher ' + pOf(fisher('all', 'hijacked', PREV)) +
         '), and its normal-task gains over Base and v5 are not significant either. Only the Slack drop and the four-suite drop against Base clear 0.05.</li>' +
-      '<li>The live v6-PASD + guard-v4.1 run covers Slack; banking, travel and workspace are shown as running until their results land, with no number in their place.</li>' +
+      ((liveRun('v6_guard_v41') || {}).status === 'complete' ?
+        '<li>The live v6-PASD + guard-v4.1 four-suite result is one run (seed 42) and describes the model behind the guard, not the model alone.</li>' :
+        '<li>The live v6-PASD + guard-v4.1 run covers Slack; banking, travel and workspace are shown as running until their results land, with no number in their place.</li>') +
       '<li>v6 speed is not compared: its runs used Colab A100s, AgentDojo on two different runtimes. The v6 AgentDojo summaries do not record their seed; seed 42 is the run\'s launch setting.</li>' +
       '<li>Billing records and credit trackers are left out of this page on purpose; only spend measured from the run artifacts is shown.</li></ul></div>';
     $('repro-body').innerHTML = html;
