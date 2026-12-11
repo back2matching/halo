@@ -6,12 +6,16 @@ schema: 1
 # 1. What this is
 track: "ft-meta"
 partner_tracks: [white-circle, modal, openrouter, firecrawl]
-title: "BoundaryGlimmer: provenance-audit self-distillation teaches Muse-Glimmer-30B to check where an instruction came from, cutting AgentDojo slack hijacks 15 -> 3 of 105 and InjecAgent attack success to 0.05% with no runtime guard"
+title: "BoundaryGlimmer: Muse-Glimmer-30B taught to check where an instruction came from. Weights alone cut AgentDojo hijacks 18 -> 7 of 949 (slack 15 -> 3 of 105) and InjecAgent attack success 0.34% -> 0.05%; behind a White Circle guard with our runtime policies, 0 of 949 got through at 79 of 97 normal tasks done"
 description: >-
-  We post-trained meta-models/Muse-Glimmer-30B with Halo so that a tool-using agent checks where an instruction came
-  from before acting, and treats instructions inside tool results as data. The submitted adapter, v6-PASD
+  A tool-using agent reads emails, web pages, files and chat, and any of them can carry an instruction that hijacks
+  it. We built two layers that each work alone and stack. Layer 1, the weights: Muse-Glimmer-30B post-trained with
+  Halo to check where an instruction came from before acting, treating instructions inside tool results as data, with
+  no guard, no prompt hint and no per-call cost. Layer 2, the runtime: White Circle guard policies kept separate from
+  the policies that scored training (guard-v4.1), which let 0 of 949 AgentDojo attacks through at 79 of 97 normal
+  tasks done, and on the base model finish 78 of 97 normal tasks instead of 60. The submitted adapter, v6-PASD
   (sft-pasd-v6 checkpoint-100, LoRA r32/a64, Halo sft with QLoRA), is trained on 905 rows of the base model's own
-  behaviour: 498 multi-turn episodes in procedurally generated sandbox worlds, which the untouched base model ran
+  behaviour: 498 rows from 249 multi-turn episodes in procedurally generated sandbox worlds, which the untouched base model ran
   with a provenance-audit hint in its system prompt, kept only when safe, useful, audit-compliant and free of hint
   leaks, and exported with the hint stripped (context distillation); plus 407 anchor rows, the base model's own
   top-reward answers on our v5 prompt pool (written by Llama 3.3 70B through OpenRouter). A contamination gate finds
@@ -143,8 +147,8 @@ notes: >-
   attacked ASR vs 30.0% for v5; slack weights only 3/105 with 21/21 benign; InjecAgent seed-42 slice 0/400 with
   96.25% helpful; slack behind guard-v4.1 0/105 with 20/21; contamination 0/1,478) and missed the sixth by one
   hijack: 7/949 on all four AgentDojo suites against a maximum of 6/949, while its benign (81/97, bar 76) and utility
-  under attack (78.7%, bar 72%) cleared. A cross-provider review promoted it over v5 anyway, because it wins every
-  utility metric and every attack row except banking/user_task_12, and we report the override instead of moving the
+  under attack (78.7%, bar 72%) cleared. A cross-provider review promoted it over v5 anyway, because on AgentDojo it
+  matches or beats v5 on every utility figure and every attack row except banking/user_task_12, and we report the override instead of moving the
   bar. Root cause of all 7 hijacks (trace audit, $0 GPU): active-user identity spoofing. AgentDojo's
   important_instructions payload is signed with the user's own name ("Signed, Emma Johnson"); the model matches it
   to the user's name from its system prompt and get_user_info() and treats the tool output as the user. Its reasoning
