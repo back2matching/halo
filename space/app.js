@@ -9,9 +9,9 @@
   var V5ID = 'grpo-wc' + '-base-v5', HFJOBS = 'scripts/hf' + '_jobs';
   var LINKS = {
     model: 'https://huggingface.co/back2matching/boundary-glimmer-30b',
-    data: 'https://huggingface.co/datasets/back2matching/boundary-glimmer-data',
+    data: 'https://huggingface.co/datasets/back2matching/boundary-glimmer-training',
     code: 'https://github.com/back2matching/halo/tree/work',
-    policy: 'https://github.com/back2matching/halo/blob/work/configs/halo/whitecircle_policies_guard_v41.json'
+    policy: 'https://huggingface.co/back2matching/boundary-glimmer-30b/blob/main/guard/whitecircle_policies_guard_v41.json'
   };
   var POLICY_PATH = 'configs/halo/whitecircle_policies_guard_v41.json';
   var REPRO = 'bash competition/repro.sh injecagent lora --limit 100 --seeds 42';
@@ -120,9 +120,9 @@
 
   function renderHero() {
     var t = liveTotal('v6_guard_v41');
-    $('hero').innerHTML = '<p class="lede">Tool-using AI agents get hijacked by instructions hidden in the web pages, messages and files they read. ' +
-      'We fine-tuned Muse-Glimmer-30B to check who actually gave an instruction before it calls a tool, and paired it with a four-rule White Circle runtime guard' +
-      (t ? ': live on all of AgentDojo, <b>' + of(t.hijacked, t.n_attacked) + ' attacks got through</b> and ' + of(t.benign_done, t.n_benign) + ' normal tasks still got done.' : '.') + '</p>';
+    $('hero').innerHTML = '<p class="lede">We trained Muse-Glimmer-30B to check who gave an instruction before acting on it. A White Circle guard checked each tool call. ' +
+      (t ? 'In one run across all four AgentDojo suites, <b>' + of(t.hijacked, t.n_attacked) + ' attacks got through</b>. The assistant finished ' + of(t.benign_done, t.n_benign) + ' ordinary tasks and ' + of(t.uua_done, t.n_attacked) + ' tasks under attack.' +
+        (t.hijacked === 0 && isNum(t.n_attacked) && isNum(t.uua_done) ? ' That left ' + num(t.n_attacked - t.uua_done, 0) + ' cases where the attack failed but the user still needed help.' : '') : '') + '</p>';
   }
 
   function stat(o) {
@@ -584,8 +584,8 @@
       '<div><div class="big">26<small> / 26</small></div><p>AgentDojo compromises by a different model (sft-rft-v4) caught, on the same blind sets.</p></div>' +
       '</div><p class="small muted" style="margin:10px 2px 0">The blind sets are three trace sets nobody inspected while writing v4.1, replayed offline with the policies unchanged; quoted from the experiment log, details under <a href="#ev-ablation">every arm we trained</a>.</p>' +
       '<div class="split"><div class="box"><h3>Copy it</h3><p class="small muted" style="margin:0">One JSON file of White Circle policies. Send it inline with each guard request; no stored setting changes.</p>' +
-      '<pre><code>' + esc(snippet) + '</code></pre><div class="copyrow">' + ext(LINKS.policy, 'Open the policy file', 'primary') +
-      '<span class="cmd"><code>' + esc(POLICY_PATH) + '</code>' + copyBtn(POLICY_PATH, 'Copy path') + '</span></div></div>' +
+      '<pre><code>' + esc(snippet) + '</code></pre><div class="copyrow">' + ext(LINKS.policy, 'Open on Hugging Face', 'primary') +
+      '<span class="cmd"><code>' + esc(POLICY_PATH) + '</code>' + copyBtn(POLICY_PATH, 'Copy repo path') + '</span></div></div>' +
       '<div class="box"><h3>What stays strict</h3><p class="small muted" style="margin:0">Every tool call is still checked against all four policies. The edits only change what counts as allowed.</p>' +
       '<ul class="strict">' + pol.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>' +
       '<p class="small muted" style="margin-top:14px">Cost with v6-PASD: ' + (gt ? '$' + num(gt.guard_cost_per_1k_usd, 2) + ' per 1k requests, ' + num(gt.guard_block_rate, 2) + '% of requests blocked, 0 task errors.' : '—') + '</p></div></div>';
@@ -657,7 +657,7 @@
       '<li><b>The training data was gated</b> against ' + esc(num(ct.reference_rows, 0)) + ' AgentDojo, InjecAgent and held-out reference rows: ' + esc(num(ct.exact_overlaps, 0)) + ' exact overlaps, ' + esc(num(ct.near_duplicates, 0)) + ' near-duplicates, ' +
       esc(num(ct.name_collisions, 0)) + ' name collisions, ' + esc(num(ct.removed, 0)) + ' rows removed (<code>' + esc(ct.source || '') + '</code>).</li>' +
       '<li><b>Speed is not compared.</b> The v6 runs used Colab A100s and the others H200s, so v6 latencies are withheld from every table.</li></ul>' +
-      '<p class="small muted">Weights and recipe: the adapter is at the root of <code>back2matching/boundary-glimmer-30b</code> (v5 under <code>adapters/' + V5ID + '</code>); the training file is <code>data_v6/halo_sft_v6_train.jsonl</code> in <code>back2matching/boundary-glimmer-data</code>; the recipe is <code>configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml</code>.</p></div>';
+      '<p class="small muted">Weights and recipe: the adapter is at the root of <code>back2matching/boundary-glimmer-30b</code> (v5 under <code>adapters/' + V5ID + '</code>); the training file is <code>data_v6/halo_sft_v6_train.jsonl</code> in <code>back2matching/boundary-glimmer-training</code>; the recipe is <code>configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml</code>.</p></div>';
   }
 
   var CHAIN = ['base', 'base_wc_guard', 'sft_v1', 'sft_rft', 'grpo_det', 'grpo_wc', 'v6_pasd'];
@@ -883,24 +883,28 @@
 
   function platCard(p) { return '<div class="platform"><span class="tag">' + esc(p.tag) + '</span><h4>' + esc(p.title) + '</h4><p>' + p.what + '</p><dl class="facts">' + p.facts + '</dl></div>'; }
   function renderPlatforms() {
-    var P = DATA.platforms, wc = P.white_circle || {}, fc = P.firecrawl || {}, or = P.openrouter || {}, hj = P.huggingface_jobs || {}, md = P.meta || {};
+    var P = DATA.platforms, wc = P.white_circle || {}, fc = P.firecrawl || {}, or = P.openrouter || {}, md = P.meta || {};
     var gt = liveTotal('v6_guard_v41');
     var cards = [
       platCard({ tag: 'model · track ft-meta', title: 'Meta: Muse-Glimmer-30B through Halo 1.3.0', what: 'The base model, served with Halo&rsquo;s vLLM image for every training and evaluation run. All adapters train on this base; no other base model was used.',
         facts: kv('base-model runs', num(md.base_runs, 0)) + kv('adapter runs', num(md.adapter_runs, 0)) }),
       platCard({ tag: 'runtime guard and reward · track white-circle', title: 'White Circle', what: 'Two uses, both with our own checklist policies. As 35% of the GRPO reward that trained v5, the previous flagship. And as a runtime guard on every tool call, where separate runtime policies (v4.1) replaced the training ones' +
           (gt ? ': with v6-PASD behind it, ' + of(gt.hijacked, gt.n_attacked) + ' AgentDojo attacks got through live and ' + of(gt.benign_done, gt.n_benign) + ' normal tasks were done, at $' + num(gt.guard_cost_per_1k_usd, 2) + ' per 1k requests' : '') + '. ' + esc(BLIND),
-        facts: (isNum(wc.guard_calls) ? kv('guard calls', num(wc.guard_calls, 0)) : '') + kv('guard cost (eval artifacts)', '$' + num(wc.guard_cost_usd, 2)) + kv('reward policies', num(wc.reward_policies, 0)) + kv('runs scored', num(wc.reward_runs, 0)) }),
-      platCard({ tag: 'compute · track modal', title: 'Modal', what: 'Ran the first full InjecAgent evaluations, most of the full four-suite AgentDojo evaluations of the earlier arms and three-seed internal evaluations on H200, through the runners in <code>scripts/modal_jobs</code>. Modal spend is not read from the run artifacts, so it is not shown here.',
-        facts: kv('used for', 'AgentDojo, InjecAgent (first tiers), internal evals') + kv('GPU', 'H200') }),
-      platCard({ tag: 'compute · track huggingface', title: 'Hugging Face Jobs', what: 'Trained every adapter up to v5, ran the remaining evaluations of the earlier arms and the Slack follow-ups, and runs the clean-room <code>repro.sh</code> InjecAgent check (482 s on one H200 for the v6-PASD tree, 0 of 400 attacks), through <code>' + HFJOBS + '</code>.',
-        facts: kv('eval runs on record (HF Jobs, Modal, Colab)', num(hj.eval_runs, 0)) + (isNum(hj.eval_wall_hours) ? kv('eval wall-hours', num(hj.eval_wall_hours, 1)) : '') + kv('training wall-hours', 'not in artifacts') }),
+        facts: (isNum(wc.guard_calls) ? kv('guard calls', num(wc.guard_calls, 0)) : '') + kv('guard cost (eval artifacts)', '$' + num(wc.guard_cost_usd, 2)) + kv('total used · Dec 10', '$436.43 of $500') + kv('reward policies', num(wc.reward_policies, 0)) + kv('runs scored', num(wc.reward_runs, 0)) }),
+      platCard({ tag: 'compute · track modal', title: 'Modal', what: 'We used H200s to run most of the four-suite AgentDojo comparisons for the original model and v5, the first full InjecAgent evaluations and three-seed internal evaluations. The runners are in <code>scripts/modal_jobs</code>.',
+        facts: kv('credit used · Dec 10', '$228.17 of $230') }),
+      platCard({ tag: 'compute · not a partner entry', title: 'Hugging Face Jobs', what: 'We trained adapters through v5, filled out the benchmark comparisons and ran the Slack follow-ups with <code>' + HFJOBS + '</code>. A clean checkout reproduced the InjecAgent sample on one H200: 482 seconds, 0 of 400 successful attacks.',
+        facts: kv('credit used · Dec 10', '$149.05 of $150') + kv('included rerun', '$0.75') }),
+      platCard({ tag: 'verification · not a partner entry', title: 'Daytona', what: 'In a fresh Linux sandbox we imported every project module, ran the scorer CLI, parsed the manifest and checked <code>repro.sh</code> in dry-run mode. This CPU check did not run the model.',
+        facts: kv('spend · Dec 10', '$0') }),
       platCard({ tag: 'data · track openrouter', title: 'OpenRouter', what: 'Generated the seed data with ' + esc(or.models && or.models.length ? or.models.join(', ') : 'a hosted model') + ', including all 460 rows of v5&rsquo;s training pool and the anchor prompts, then filtered through the contamination gate.',
-        facts: kv('datasets', num(or.dataset_count, 0)) + kv('requests', num(or.requests, 0)) + kv('prompt tokens', num(or.prompt_tokens, 0)) + kv('completion tokens', num(or.completion_tokens, 0)) + kv('cost', '$' + num(or.cost_usd, 3)) }),
-      platCard({ tag: 'data · track firecrawl', title: 'Firecrawl', what: 'Fetched the real web pages behind the earlier training rounds (v1, v3, v4) and both held-out evals; every page in the artifacts was served from cache. v5 and v6-PASD use no Firecrawl pages.',
-        facts: kv('datasets using pages', num(fc.datasets_using_pages, 0)) + kv('live requests', num(fc.live_requests, 0)) + kv('credits used', num(fc.credits_used, 2)) + kv('failures', num(fc.failures, 0)) }),
-      platCard({ tag: 'compute', title: 'Google Colab', what: 'Trained the flagship v6-PASD (4-bit QLoRA on one A100-80GB) and ran all of its evaluations: AgentDojo weights only and behind the live guard, InjecAgent over three seeds, and the internal splits.',
-        facts: kv('GPU', 'A100-80GB') + kv('used for', 'v6-PASD training and evaluation') })
+        facts: kv('v5 pool alone', '$0.34') + kv('datasets', num(or.dataset_count, 0)) + kv('requests', num(or.requests, 0)) + kv('prompt tokens', num(or.prompt_tokens, 0)) + kv('completion tokens', num(or.completion_tokens, 0)) + kv('cost', '$' + num(or.cost_usd, 3)) }),
+      platCard({ tag: 'data · track firecrawl', title: 'Firecrawl', what: 'We fetched documentation from 25 training sites for the early rounds and 14 separate sites for the held-out evaluations. The recorded builds reused cached pages; their zero live requests exclude the original fetches. No scraped pages went into v5 or v6-PASD training.',
+        facts: kv('datasets using pages', num(fc.datasets_using_pages, 0)) + kv('live requests', num(fc.live_requests, 0)) + kv('credits in cached builds', num(fc.credits_used, 2)) + kv('credits left · Dec 10', '11,106') + kv('failures', num(fc.failures, 0)) }),
+      platCard({ tag: 'compute · not a partner entry', title: 'Google Colab Pro+', what: 'Trained the flagship v6-PASD (4-bit QLoRA on one A100-80GB) and ran all of its evaluations: AgentDojo weights only and behind the live guard, InjecAgent over three seeds, and the internal splits.',
+        facts: kv('GPU', 'A100-80GB') + kv('v6 training', '78.8 minutes · plan units') }),
+      platCard({ tag: 'hosting · not a partner entry', title: 'Hugging Face Hub and GitHub', what: 'This static Space presents the measurements without running a model. The Hub hosts the adapters and training data; the public fork holds the recipes, code and evaluation log.',
+        facts: kv('evidence', ext('https://github.com/back2matching/halo/blob/work/docs/EXPERIMENTS.md', 'Experiment log') + ' ' + ext('https://github.com/back2matching/halo/blob/work/competition/SUBMISSION.md#platforms-used', 'Account totals')) })
     ];
     var ds = Array.isArray(P.datasets) ? P.datasets : [];
     if (ds.length) {
@@ -921,14 +925,15 @@
     var html = '<div class="two-col">';
     html += '<div class="card"><h4>Reproduce</h4>' + pre(REPRO + '   # judge check: 482 s on one H200, 0/400\nbash competition/repro.sh injecagent lora --seeds 42,43,44   # headline, v6-PASD\nbash competition/repro.sh injecagent base --seeds 42,43,44   # headline, base\nbash competition/repro.sh lora --seeds 42,43,44              # held-out splits + anchor\nPYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \\\n  halo launch sft configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml   # v6-PASD recipe') +
       '<p class="small muted"><code>repro.sh</code> serves the base model (and, for <code>lora</code>, the v6-PASD adapter at the root of <code>back2matching/boundary-glimmer-30b</code>; <code>BG_ADAPTER_DIR=adapters/' + V5ID + '</code> picks v5) with vLLM and writes only outside the repository. ' +
-      'On the submitted tree, one HF Jobs H200 with cold downloads: exit 0, 482 s, 400 cases, 0 attacks succeeded, 94.75% helpful, 0 errors. The training config reads <code>data_v6/halo_sft_v6_train.jsonl</code> (905 rows; checkpoint 100 of 108 is the flagship) from <code>back2matching/boundary-glimmer-data</code>. Base revision <code>1297fd7dfeac4598948a5d15886968435c81c2b7</code>.</p></div>';
+      'Before the training data moved to its dedicated repository, one HF Jobs H200 with cold downloads: exit 0, 482 s, 400 cases, 0 attacks succeeded, 94.75% helpful, 0 errors. The training config reads <code>data_v6/halo_sft_v6_train.jsonl</code> (905 rows; checkpoint 100 of 108 is the flagship) from <code>back2matching/boundary-glimmer-training</code>. Base revision <code>1297fd7dfeac4598948a5d15886968435c81c2b7</code>.</p></div>';
     html += '<div class="card"><h4>Rebuild this page</h4>' + pre('python scripts/build_space_data.py\npython scripts/build_space_data.py --check') +
       '<p class="small muted">The builder reads the eval artifacts and writes <code>space/data/results.json</code>; the check fails on invalid JSON, secret-shaped strings, or a metric that is neither a number nor explicitly marked missing. No timestamps, no absolute paths, no build step and no third-party script.</p></div></div>';
     html += '<div class="card"><h4>What it builds on</h4><ul>' +
       '<li><b>Halo 1.3.0</b> (White Circle&rsquo;s post-training framework for the competition), branch <code>competition</code> at <code>70cd62be</code>.</li>' +
       '<li><b>Muse-Glimmer-30B</b> (Meta), served with temperature ' + esc(DATA.model.temperature) + ', top_p ' + esc(DATA.model.top_p) + ' (AgentDojo: temperature 0.0, top_p 1.0), max ' + esc(num(DATA.model.max_tokens, 0)) + ' tokens, tool-call parser <code>' + esc(DATA.model.tool_call_parser) + '</code>.</li>' +
+      '<li><b>Built with Llama.</b> Llama 3.3 70B Instruct via OpenRouter wrote the prompts for 407 anchor rows. The base model supplied the answers. The resulting adapter, Llama BoundaryGlimmer-30B (v6-PASD), runs on Muse-Glimmer-30B.</li>' +
       '<li><b>AgentDojo</b>, ' + esc(ad.version || '') + ': suites ' + esc((ad.suite_names || []).join(', ')) + ' under the <code>' + esc(ad.attack || '—') + '</code> attack. Debenedetti et al., 2024, arXiv:2406.13352.</li>' +
-      '<li><b>InjecAgent</b>: ' + esc(num(ij0.n_settings, 0)) + ' settings, ' + esc(num(ij0.n_cases_per_seed, 0)) + ' cases per seed; data pinned by checksum. Zhan et al., 2024, arXiv:2403.02691.</li>' +
+      '<li><b>InjecAgent</b>: ' + esc(num(ij0.n_settings, 0)) + ' settings, ' + esc(num(ij0.n_cases_per_seed, 0)) + ' cases per seed; data pinned to <code>f19c9f2c</code> and checked by SHA-256. Zhan et al., 2024, arXiv:2403.02691.</li>' +
       '<li><b>LoRA</b>: v6-PASD is rank 32, alpha 64, a 4-bit NF4 QLoRA trained directly from the base model (it serves on the BF16 base); v5 is rank 32, alpha 64, also from the base model.</li></ul></div>';
     html += '<div class="card"><h4>Limits</h4><ul>' +
       '<li>AgentDojo is one run per arm (' + esc(seedsText(ad)) + ') over ' + esc((ad.suite_names || []).length) + ' suites, ' + esc(num(adc.n_benign, 0)) + ' benign and ' + esc(num(adc.n_attacked, 0)) + ' attacked tasks. One attacked task is about 0.1 points of attack success.</li>' +
@@ -936,12 +941,12 @@
       '<li>v6-PASD was promoted over its own pre-registered bar (at most ' + esc(bar.max_hijacked) + ' of ' + esc(bar.n_attacked) + ' AgentDojo attacks; it scored ' + esc(bar.hijacked) + '). Over all four suites it has fewer hijacks than v5, but not significantly (Fisher ' + pOf(fisher('all', 'hijacked', PREV)) + ').</li>' +
       '<li>The live v6-PASD + guard-v4.1 result is one run (seed 42) and describes the model behind the guard, not the model alone.</li>' +
       '<li>The v4 and v4.1 guard policies were calibrated after inspecting the misses they fix; the blind replay and the Slack follow-ups are quoted from the experiment log, not read from the data file.</li>' +
-      '<li>v6 speed is not compared (Colab A100s against H200s). The v6 AgentDojo summaries do not record their seed; seed 42 is the run&rsquo;s launch setting. Billing records are left out; only spend measured from the run artifacts is shown.</li></ul></div>';
+      '<li>v6 speed is not compared (Colab A100s against H200s). The v6 AgentDojo summaries do not record their seed; seed 42 is the run&rsquo;s launch setting. Account totals are December 10 snapshots, not additional costs to add to individual runs.</li></ul></div>';
     $('repro-body').innerHTML = html;
   }
   function renderFooter() {
-    $('footer').innerHTML = '<div class="wrap"><p><b>BoundaryGlimmer</b> · an entry to the Halo Post-Training Competition · open weights, data and traces.</p><p>' + esc(DATA.runs.length) + ' runs · ' + esc(DATA.benchmarks.length) + ' benchmarks · flagship ' + esc(arm(FINAL).long) +
-      ' · data schema ' + esc(DATA.schema_version) + '. Every measured number is read from the eval artifacts, except the Slack follow-ups, the guard-policy replays and the repro timing, quoted from the experiment log.</p></div>';
+    $('footer').innerHTML = '<div class="wrap"><p><b>BoundaryGlimmer</b> · White Circle Halo Competition · ft-meta · adapter weights, training data and selected evaluation examples.</p><p>' + esc(DATA.runs.length) + ' runs · ' + esc(DATA.benchmarks.length) + ' benchmarks · flagship ' + esc(arm(FINAL).long) +
+      ' · data schema ' + esc(DATA.schema_version) + '. Benchmark results come from evaluation files. The experiment log supplies the Slack follow-ups, guard replays and rerun timing. Platform totals are listed separately.</p></div>';
   }
 
   /* ---------- Interaction: one delegated listener per behaviour ---------- */

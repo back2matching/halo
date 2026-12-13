@@ -221,7 +221,7 @@ class SpaceFiles(unittest.TestCase):
         head = text.split("\n---\n", 1)[0]
         expected = ["title: BoundaryGlimmer — Policy Internalization for Muse-Glimmer-30B", "emoji: 🛡️",
                     "colorFrom: gray", "colorTo: indigo", "sdk: static", "app_file: index.html", "pinned: false",
-                    "short_description: An AI agent that only takes orders from its user"]
+                    "short_description: Can an AI read a document without taking orders from it?"]
         self.assertEqual(head.splitlines()[1:], expected)
         # The Hub rejects a short_description longer than 60 characters.
         self.assertLessEqual(len(expected[-1].split(": ", 1)[1]), 60)

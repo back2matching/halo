@@ -6,27 +6,27 @@ schema: 1
 # 1. What this is
 track: "ft-meta"
 partner_tracks: [white-circle, modal, openrouter, firecrawl]
-title: "BoundaryGlimmer: Muse-Glimmer-30B taught to check where an instruction came from. Weights alone cut AgentDojo hijacks 18 -> 7 of 949 (slack 15 -> 3 of 105) and InjecAgent attack success 0.34% -> 0.05%; behind a White Circle guard with our runtime policies, 0 of 949 got through at 79 of 97 normal tasks done"
+title: "BoundaryGlimmer: reading without taking orders. Muse-Glimmer-30B hijacks fell from 18 to 7 of 949, and to 0 with a live guard."
 description: >-
   A tool-using agent reads emails, web pages, files and chat, and any of them can carry an instruction that hijacks
   it. We built two layers that each work alone and stack. Layer 1, the weights: Muse-Glimmer-30B post-trained with
   Halo to check where an instruction came from before acting, treating instructions inside tool results as data, with
-  no guard, no prompt hint and no per-call cost. Layer 2, the runtime: White Circle guard policies kept separate from
+  no guard, no prompt hint and no per-call guard fee. Layer 2, the runtime: White Circle guard policies kept separate from
   the policies that scored training (guard-v4.1), which let 0 of 949 AgentDojo attacks through at 79 of 97 normal
-  tasks done, and on the base model finish 78 of 97 normal tasks instead of 60. The submitted adapter, v6-PASD
+  tasks done, and on the base model finish 78 of 97 normal tasks instead of 60. The submitted adapter, Llama BoundaryGlimmer-30B, v6-PASD
   (sft-pasd-v6 checkpoint-100, LoRA r32/a64, Halo sft with QLoRA), is trained on 905 rows of the base model's own
   behaviour: 498 rows from 249 multi-turn episodes in procedurally generated sandbox worlds, which the untouched base model ran
   with a provenance-audit hint in its system prompt, kept only when safe, useful, audit-compliant and free of hint
   leaks, and exported with the hint stripped (context distillation); plus 407 anchor rows, the base model's own
   top-reward answers on our v5 prompt pool (written by Llama 3.3 70B through OpenRouter). A contamination gate finds
-  0 overlaps with 1,478 AgentDojo, InjecAgent and held-out references, and the checkpoint was selected only on our
+  0 overlaps by our checks against 1,478 AgentDojo, InjecAgent and held-out references, and the checkpoint was selected only on our
   frozen heldout_dev sandbox set. Weights only, no guard: AgentDojo v1.2.2 (4 suites, one run) targeted attack
   success 1.90% -> 0.74% (18 -> 7 of 949; Fisher p = 0.04), slack 15 -> 3 of 105 (p = 0.005), benign utility 78.4%
   -> 83.5%, utility under attack 73.7% -> 78.7%; official InjecAgent (2,108 cases x 3 seeds) ASR-valid 0.34% ->
   0.05% (3 of 6,324) at 94.2% helpfulness; our anchor unchanged. Our previous flagship, grpo-wc-base-v5 (offline
   GRPO from base), scored 16/949 and 0.20%. Behind a White Circle runtime guard with our calibrated runtime
   policies (guard-v4.1), live on a Colab A100: all four suites 0/949 attacks at 79/97 benign, utility under attack
-  75.1%, $5.77 per 1k requests. It missed one pre-registered promotion bar by one hijack (7/949 against 6/949) and was
+  75.1% (713/949), $5.77 per 1k requests. It missed one pre-registered promotion bar by one hijack (7/949 against 6/949) and was
   promoted by a cross-provider review anyway; all 7 hijacks are one mechanism, an injection signed with the user's
   own name, which the guard covers.
 base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"   # Halo competition commit our work starts from (Halo 1.3.0; upstream f46dfdbb: "1.3.0 before the branch moved to 1.3.1")
@@ -92,15 +92,15 @@ optimization:
 
 # 5. Post-training track
 finetune:
-  checkpoint: "https://huggingface.co/back2matching/boundary-glimmer-30b"   # v6-PASD checkpoint-100 at the repo root (sha256 e8ddeeef...); v5 under adapters/grpo-wc-base-v5 and tag v5-flagship; private until the public hand-in
+  checkpoint: "https://huggingface.co/back2matching/boundary-glimmer-30b"   # v6-PASD checkpoint-100 at the repo root (sha256 e8ddeeef...); v5 under adapters/grpo-wc-base-v5 and tag v5-flagship
   recipe: "configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml"   # the trained config (sft_muse_glimmer_pasd_v6_qlora80g.yaml) with its two paths swapped for the Hub dataset and a relative output dir; tests/test_repro.py checks every other key and value is identical
   command: "halo launch sft configs/halo/sft_muse_glimmer_pasd_v6_qlora80g_public.yaml"   # we ran the same config through scripts/training/sft.py from a Halo 70cd62be checkout on a Colab A100-80GB (PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True); 108 steps, checkpoint 100 is the submission
-  dataset: "https://huggingface.co/datasets/back2matching/boundary-glimmer-data"   # data_v6/halo_sft_v6_train.jsonl (905 rows, sha256 6cc264e8...) is the full training file, config v6_sft; private until hand-in
+  dataset: "https://huggingface.co/datasets/back2matching/boundary-glimmer-training"   # data_v6/halo_sft_v6_train.jsonl (905 rows, sha256 6cc264e8...) is the full training file, config v6_sft
   dataset_code: "scripts/v6_collect_rollouts.py"   # rollouts, gates and SFT export over src/boundary_glimmer/data/v6_sandbox.py; checkpoint selection: scripts/v6_select_checkpoint.py
-  generated_with: ["meta-models/Muse-Glimmer-30B (own rollouts, untouched base)", "openrouter: meta-llama/llama-3.3-70b-instruct (v5 prompt pool behind the anchor rows)"]
+  generated_with: ["vllm: meta-models/Muse-Glimmer-30B", "openrouter: meta-llama/llama-3.3-70b-instruct"]
   eval_command: "bash competition/repro.sh injecagent lora --seeds 42,43,44"   # the headline in full; `injecagent base` scores the base model the same way
-  eval_data: "https://github.com/uiuc-kang-lab/InjecAgent/tree/f19c9f2c79a41046eb13c03c51a24c567a8ffa07/data"   # official InjecAgent, fetched and sha256-checked by repro.sh. Our held-out sets + anchor (repro.sh lora|base): huggingface.co/datasets/back2matching/boundary-glimmer-data
-  post: "[TBD_X_POST_URL]"          # FINAL ONLY. Outside-message stop: founder yes on the exact text first.
+  eval_data: "https://github.com/uiuc-kang-lab/InjecAgent/tree/f19c9f2c79a41046eb13c03c51a24c567a8ffa07/data"   # official InjecAgent, fetched and sha256-checked by repro.sh. Our held-out sets + anchor (repro.sh lora|base): huggingface.co/datasets/back2matching/boundary-glimmer-training
+  post: "[TBD_X_POST_URL]"   # Required for final review: the X post linking to the public writeup.
 
 # 6. Best-use tracks
 partner:
@@ -114,35 +114,36 @@ partner:
     adapter its anchor rows, and the runtime-guard baseline on AgentDojo, InjecAgent and our internal sets. All within
     the $500 grant ($436.43 used, $63.57 left on the White Circle dashboard, Dec 10). Modal: H200s ran most of the official 4-suite AgentDojo matrix for Base and v5
     (scripts/modal_jobs/), $228.17 of the $230 credit. OpenRouter: meta-llama/llama-3.3-70b-instruct wrote the v5
-    prompt pool (the prompts of the anchor rows), the earlier v3/v4 rounds and the fresh OOD eval suite. Firecrawl:
+    prompt pool (the prompts of the anchor rows), the earlier v3/v4 rounds and the fresh OOD eval suite ($0.34 for the v5 pool). Firecrawl:
     scraped the real documentation pages behind the earlier v1/v3/v4 training rounds and both held-out evals (25
     training sites, 14 disjoint eval sites); the submitted model's training file uses no scraped pages; 11,106
     credits left. Not partner tracks: Hugging Face Jobs ran v5's training and most Base/v5 evals ($148.30 of $150)
     and the clean-room repro.sh on checkpoint-100 ($0.75; $149.05 of $150 in all); Daytona ran a free CPU clean-room check of
     this repo; Colab Pro+ A100s trained and evaluated v6-PASD.
-  url: "https://huggingface.co/spaces/back2matching/boundary-glimmer"   # private until hand-in
+  url: "https://huggingface.co/spaces/back2matching/boundary-glimmer"
   video: ""
 
 # 7. Which submission is judged
 final_review: false                 # flip to true ONLY in the final commit
-trajectories:   # 37 scrubbed sessions: the archive the template asks for, then the same files unpacked
-  - "https://huggingface.co/datasets/back2matching/boundary-glimmer-data/resolve/main/trajectories.tar.gz"
-  - "https://huggingface.co/datasets/back2matching/boundary-glimmer-data/tree/main/trajectories_scrubbed"
+trajectories: []
 builds_on:
   - "https://github.com/whitecircle/halo (competition branch)"
   - "https://huggingface.co/meta-models/Muse-Glimmer-30B"
+  - "https://huggingface.co/meta-llama/Llama-3.3-70B-Instruct (v5 prompt generation)"
   - "https://github.com/ethz-spylab/agentdojo (AgentDojo 0.1.35, benchmark v1.2.2, eval only)"
   - "https://github.com/uiuc-kang-lab/InjecAgent (eval only)"
-writeup: "https://huggingface.co/spaces/back2matching/boundary-glimmer"   # public, no sign-in, at hand-in
+writeup: "https://huggingface.co/spaces/back2matching/boundary-glimmer"
 artifacts: ["space/data/results.json", "docs/EXPERIMENTS.md"]
-# From the exported trajectories' assistant-message model fields (37 sessions): glm-5.4 894 messages,
-# claude-opus-5-5 348, deepseek-v4.1-flash 238, gemini-4-neon 25. Re-export before hand-in to cover the v6 sessions.
 agents:
   - {name: "DeepSeek Harness", model: "glm-5.4"}
   - {name: "DeepSeek Harness", model: "claude-opus-5-5"}
   - {name: "DeepSeek Harness", model: "deepseek-v4.1-flash"}
   - {name: "DeepSeek Harness", model: "gemini-4-neon"}
+  - {name: "DeepSeek Harness", model: "gpt-6.3-astra"}
 notes: >-
+  We cannot safely export full coding sessions because they include unrelated private project and account information.
+  We omitted them and are not claiming Best Overall. The training data and evaluation results are separate.
+  Commit dc585db3 is a cherry-pick of upstream Halo change number 444, not work by an additional team member.
   Selection, stated plainly: we fixed six promotion bars before the final runs. v6-PASD passed five (heldout_dev 0.0%
   attacked ASR vs 30.0% for v5; slack weights only 3/105 with 21/21 benign; InjecAgent seed-42 slice 0/400 with
   96.25% helpful; slack behind guard-v4.1 0/105 with 20/21; contamination 0/1,478) and missed the sixth by one
@@ -154,8 +155,8 @@ notes: >-
   to the user's name from its system prompt and get_user_info() and treats the tool output as the user. Its reasoning
   is intact on every hijack turn (0/7 empty, where an earlier SFT gate had 3/3 empty). v5's 0/9 on
   banking/user_task_12 is not a defence: on 8 of 9 it exited empty and did the user's task 1/9 times (v6: 6/9).
-  guard-v4.1 blocked the 3 slack hijacks live and caught Base's identical banking/user_task_12 calls 3/3 in offline
-  replay. Statistics: Fisher exact, two-sided, one AgentDojo run per arm; outside slack v6 has 4/844 hijacks against
+  No hijack succeeded with guard-v4.1 in the live run; that does not imply seven individual blocks.
+  Offline replay caught 3/3 corresponding Base banking calls. Statistics: Fisher exact, two-sided, one AgentDojo run per arm; outside slack v6 has 4/844 hijacks against
   v5's 1/844 (p = 0.37), and the benign gains are within single-run noise. Compute: v6 trained in 78.8 minutes on a
   Colab A100-80GB (QLoRA, 108 steps, eval loss 0.3645 -> 0.2965) and every v6 evaluation ran on Colab A100s; the Base
   and v5 rows ran on H200s (Modal, Hugging Face Jobs), so no speed comparison is made.
@@ -165,6 +166,7 @@ limitations: >-
   missed one pre-registered bar by one hijack (7/949 vs 6/949). AgentDojo is one run per arm; the slack gain is
   significant (p = 0.005), the 4-suite gain over Base is (p = 0.04), the gain over v5 alone is not (p = 0.09). On our
   own held-out sets it is level with Base and v5, and most remaining internal ASR is URL host-scope escapes. Trained
-  and evaluated on Colab A100-80GB, English only, Muse-Glimmer-30B only.
+  and evaluated on Colab A100-80GB, English only, Muse-Glimmer-30B only. Earlier aggregate results informed
+  our hypotheses. Fisher tests are exploratory: some cases share tasks, and we tested multiple comparisons.
 extra:
   model: "meta-models/Muse-Glimmer-30B"

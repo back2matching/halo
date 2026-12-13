@@ -14,7 +14,7 @@ use_liger_kernel: false
 
 # --- Dataset ---
 dataset:
-- back2matching/boundary-glimmer-data:v5_scored_wc
+- back2matching/boundary-glimmer-training:v5_scored_wc
 test_size: 0.05
 tools_field: tools
 

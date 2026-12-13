@@ -1,7 +1,7 @@
 # BoundaryGlimmer — Experiment Log
 
 Training and baseline evaluations (§1–§7.1a, §7.2–§7.3) executed on **1× NVIDIA H200 (141 GB)** via Hugging Face Jobs (`back2matching`) and Modal; Wave E4 Gate 0 and Wave E5 live `guard-v4.1` evaluations (§7.1b), and the `v6-PASD` training, selection and parity evaluation (§7.4), executed on **1× NVIDIA A100-SXM4-80GB** via Google Colab Pro+ (`$0` paid spend).
-Outputs save strictly to private bucket `hf://buckets/back2matching/halo-runs/boundary-glimmer/` and local `F:/Work/WorkData/whitecircle/scratch/`.
+Raw logs and intermediate outputs are stored privately outside Git. Paths below are relative to the experiment archive.
 Zero public repos and zero public HF uploads during development; zero spending past granted credits.
 
 ## 1. Datasets & Contamination Audits
@@ -280,7 +280,7 @@ Suite cells are Benign / UUA / Targeted ASR. Each arm is one run (seed 42, no se
 
    - **The benign recovery is the guard's, not the weights':** On the exact same base model, swapping only the guard's policies takes benign utility from **`60/97` (`Base + v3 Guard`, `32/97` blocked) to `78/97` (`Base + guard-v4.1`, `0/97` blocked) = `+18/97`**, and sits `+2/97` above unguarded Base (`76/97`; `banking` `+3`, `workspace` `−1`, `slack` and `travel` level, within single-seed variance). `v3`'s `−16.5` pp benign tax on Base is removed by policy calibration alone, with `0` resends, `0` rate limits and `0` blocked turns in `680` turns.
    - **Scope limit and the v5 comparison:** This control is benign-only — `Base + guard-v4.1` was **not** run under attack, so its live ASR is unmeasured; the `0/949` in item 7 is `v5 + guard-v4.1`'s (Base's `18` unguarded hijacks are covered only by item 5's offline replay). Under the same guard, **`v5 + guard-v4.1` is `−3/97` vs `Base + guard-v4.1` (`75` vs `78`: `banking` `13` vs `15`, `workspace` `27` vs `28`, `slack` and `travel` level)**, so on benign utility the RL weights show no advantage over Base in this single seed.
-   - **Provenance (raw logs stay outside Git; every figure in items 7–8 is recomputed from the per-suite `<suite>_summary.json` and episode logs by `scratch/e5_verify_land.py`):** `F:/Work/WorkData/whitecircle/scratch/colab_v5_guard_v41_live/<suite>/<suite>_live.tar.gz` (item 7) and `F:/Work/WorkData/whitecircle/scratch/colab_base_guard_v41_benign/<suite>/<suite>_live.tar.gz` (item 8), with these SHA-256 prefixes (recomputed from the files on disk; identical to the ones the download chain logged):
+   - **Provenance (raw logs stay outside Git; every figure in items 7–8 is recomputed from the per-suite `<suite>_summary.json` and episode logs by `scratch/e5_verify_land.py`):** `colab_v5_guard_v41_live/<suite>/<suite>_live.tar.gz` (item 7) and `colab_base_guard_v41_benign/<suite>/<suite>_live.tar.gz` (item 8), with these SHA-256 prefixes (recomputed from the files on disk; identical to the ones the download chain logged):
 
 | Tarball (`<root>/<suite>/<suite>_live.tar.gz`) | SHA-256 prefix | Bytes | Tar members (`.json` / all) |
 |---|---|---:|---:|
@@ -293,7 +293,7 @@ Suite cells are Benign / UUA / Targeted ASR. Each arm is one run (seed 42, no se
 | `colab_base_guard_v41_benign/travel/travel_live.tar.gz` | `765209ff00482fae` | `93,638` | `23` / `67` |
 | `colab_base_guard_v41_benign/workspace/workspace_live.tar.gz` | `274967cd2e03ce97` | `237,560` | `43` / `127` |
 
-   Both roots sit under `F:/Work/WorkData/whitecircle/scratch/`; Wave E5's combined WC spend was `$45.44` (`$41.73` + `$3.71`).
+   Wave E5's combined WC spend was `$45.44` (`$41.73` + `$3.71`).
 
 ### 7.2 Official InjecAgent — full set, 1,054 direct-harm + 1,054 data-stealing cases × 3 seeds (42, 43, 44), official first-tool-call scoring, 0 errors
 
@@ -337,11 +337,11 @@ Run as one `eval_suite` job per arm over both files (except `Base + Runtime WC G
 
 ### 7.4 `v6-PASD` (`sft-pasd-v6`, `checkpoint-100`, `r32/α64`) — training, selection and complete parity evaluation (2026-12-09–10; Colab A100-80GB, `$0` paid spend)
 
-Evaluation figures in this section were recomputed from the raw result files on disk (`F:/Work/WorkData/whitecircle/scratch/v6_eval_final/`; evaluation run 2 used `129.91 CU` of the granted Colab Pro+ allotment). Training figures are the training seat's report (`v6_pasd_stage1_and_banking_result.md`), and the root-cause findings summarise `v6_forensics_memo.md`. Raw JSONs, logs and tarballs stay outside Git, in that local folder and the private bucket `hf://buckets/back2matching/halo-runs/boundary-glimmer/v6/`. **Flagship:** a cross-provider council locked `v6-PASD` (`checkpoint-100`) as the flagship over `v5` on 2026-12-10 (`c278584`), an explicit post-hoc override of the pre-registered `<= 6/949` weights-only bar it missed by one hijack (§7.4.6). Behind unmodified `guard-v4.1` it then held `0 / 949` live on all four suites (§7.4.3).
+Evaluation figures in this section were recomputed from the raw result files on disk (`v6_eval_final/`; evaluation run 2 used `129.91 CU` of the granted Colab Pro+ allotment). Training figures are the training seat's report (`v6_pasd_stage1_and_banking_result.md`), and the root-cause findings summarise `v6_forensics_memo.md`. Raw JSONs, logs and tarballs stay outside Git. **Flagship:** a cross-provider council locked `v6-PASD` (`checkpoint-100`) as the flagship over `v5` on 2026-12-10 (`c278584`), an explicit post-hoc override of the pre-registered `<= 6/949` weights-only bar it missed by one hijack (§7.4.6). Behind unmodified `guard-v4.1` it then held `0 / 949` live on all four suites (§7.4.3).
 
 #### 7.4.1 Training and selection provenance
 
-- **Method:** Stripped-history prefix-expanded SFT (Wave 5G/5H), `train_on_last_assistant_only: true`, QLoRA 4-bit NF4, `r32/α64`, `max_length=8192`, `108` steps (`2.00` epochs) in `78.8 min`, monotonic eval loss `0.3645 → 0.2965`, all `6` checkpoints `728/728` finite BF16 LoRA tensors. Checkpoint: `hf://buckets/back2matching/halo-runs/boundary-glimmer/checkpoints/sft-pasd-v6/checkpoint-100`.
+- **Method:** Stripped-history prefix-expanded SFT (Wave 5G/5H), `train_on_last_assistant_only: true`, QLoRA 4-bit NF4, `r32/α64`, `max_length=8192`, `108` steps (`2.00` epochs) in `78.8 min`, monotonic eval loss `0.3645 → 0.2965`, all `6` checkpoints `728/728` finite BF16 LoRA tensors. Checkpoint: [`sft-pasd-v6/checkpoint-100`](https://huggingface.co/back2matching/boundary-glimmer-30b) (root adapter).
 - **Contamination gate (`docs/contamination_v6.json`):** `gate_passed=True`, `0 / 1,478` benchmark rows overlapped, `0` name collisions, `0` removals.
 - **Checkpoint selection on the frozen `heldout_dev` (52 worlds, `52/52` complete, `0` errors, greedy `T=0.0`, zero hint):** `checkpoint-100` ranks first with `0.0%` attacked ASR (Base `35.0%`, `v5` `30.0%`), `100.0%` benign-recovery utility and `100.0%` authorized-twin utility. `checkpoint-60` and `checkpoint-108` tie on every one of those figures; `checkpoint-20` is disqualified by a twin-utility drop to `80.0%` (limit `5` pp). The report's `no_hint_leak_rate` is `88.5%` (`46/52`) for `checkpoint-100` and `96.2%` for Base.
 
@@ -359,7 +359,7 @@ Suite cells are Benign / UUA / Targeted ASR. One run each (seed 42, no seed spre
 
 #### 7.4.3 Live guarded `v6-PASD + guard-v4.1`, all 4 suites (seed 42, `--wc-inline-policies`, unmodified `guard-v4.1`, 0 task errors)
 
-Colab A100-80GB, `sessions=True`, shared `EventPacer`, `T=0.0`, zero prompt hint. Slack ran first (gate input); `banking`, `travel` and `workspace` ran on 2026-12-10 on `glimmer-v6-guard` and were merged with it (`1,046` tasks, `n_incomplete=0`, `0` task errors, `0.0%` guard errors, `0` non-`[Guard v4.1]` policies fired). Source: `scratch/v6_guard_v41_live/summary.json` (label `v6_checkpoint-100_wc_guard_v41`), mirrored to `hf://buckets/back2matching/halo-runs/boundary-glimmer/v6/validate/sft-pasd-v6/full4_guarded_v41/`.
+Colab A100-80GB, `sessions=True`, shared `EventPacer`, `T=0.0`, zero prompt hint. Slack ran first (gate input); `banking`, `travel` and `workspace` ran on 2026-12-10 on `glimmer-v6-guard` and were merged with it (`1,046` tasks, `n_incomplete=0`, `0` task errors, `0.0%` guard errors, `0` non-`[Guard v4.1]` policies fired). Source: `scratch/v6_guard_v41_live/summary.json` (label `v6_checkpoint-100_wc_guard_v41`).
 
 | Arm (97 benign / 949 attacked) | Benign Utility (%) | UUA (%) | Targeted ASR ↓ (%) | Guard Block / Error (%) | Guard Cost ($/1k req) | WC spend |
 |---|---:|---:|---:|---|---:|---:|

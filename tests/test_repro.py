@@ -51,7 +51,7 @@ class ReproScriptTest(unittest.TestCase):
         steps = [line for line in done.stdout.splitlines() if line.startswith("+ ")]
         self.assertEqual(len(steps), 4, done.stdout)  # data, adapter, serve, score
         data, adapter, serve, score = steps
-        self.assertIn("back2matching/boundary-glimmer-data", data)
+        self.assertIn("back2matching/boundary-glimmer-training", data)
         self.assertIn("back2matching/boundary-glimmer-30b", adapter)
         self.assertIn("vllm serve meta-models/Muse-Glimmer-30B --revision", serve)
         # The flagship sits at the repo root: fetch only its two LoRA files, serve the folder itself.
@@ -94,7 +94,7 @@ class ReproScriptTest(unittest.TestCase):
             self.assertIn("raw.githubusercontent.com/uiuc-kang-lab/InjecAgent", data)
             self.assertIn(" f19c9f2c79a41046eb13c03c51a24c567a8ffa07 ", data)
             self.assertEqual(data.count(".json="), 6, data)  # tools, 4 settings, simulated responses
-            self.assertNotIn("boundary-glimmer-data", done.stdout)  # the held-out sets are not fetched
+            self.assertNotIn("boundary-glimmer-training", done.stdout)  # the held-out sets are not fetched
             self.assertRegex(score, r"python3? -m boundary_glimmer.eval.injecagent ")
             self.assertIn(f"--mode {mode}", score)
             # The headline's seeds by default (the dry run prints shell-quoted, so the commas come out escaped).
@@ -142,7 +142,7 @@ class PublicConfigTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in public.items() if k not in paths},
                          {k: v for k, v in trained.items() if k not in paths})
         self.assertEqual(trained["dataset"], ["/outputs/boundary-glimmer/data/v5_scored_wc.jsonl"])
-        self.assertEqual(public["dataset"], ["back2matching/boundary-glimmer-data:v5_scored_wc"])
+        self.assertEqual(public["dataset"], ["back2matching/boundary-glimmer-training:v5_scored_wc"])
         # Halo reads "org/name[:config]" with no file suffix as a Hub dataset (halo/data/sources/paths.py).
         spec = public["dataset"][0]
         self.assertEqual(len(spec.split("/")), 2)
@@ -164,7 +164,7 @@ class PublicConfigTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in public.items() if k not in paths},
                          {k: v for k, v in trained.items() if k not in paths})
         self.assertEqual(trained["dataset"], ["/outputs/boundary-glimmer/data/halo_sft_v6_train.jsonl"])
-        self.assertEqual(public["dataset"], ["back2matching/boundary-glimmer-data:v6_sft"])
+        self.assertEqual(public["dataset"], ["back2matching/boundary-glimmer-training:v6_sft"])
         self.assertEqual(public["output_dir"], "outputs/sft-pasd-v6")
         self.assertNotIn("/outputs/", public_text)
 

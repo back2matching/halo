@@ -46,7 +46,7 @@ esac
 
 MODEL="${BG_MODEL:-meta-models/Muse-Glimmer-30B}"
 MODEL_REVISION="${BG_MODEL_REVISION:-1297fd7dfeac4598948a5d15886968435c81c2b7}"
-DATA_REPO="${BG_DATA_REPO:-back2matching/boundary-glimmer-data}"
+DATA_REPO="${BG_DATA_REPO:-back2matching/boundary-glimmer-training}"
 ADAPTER_REPO="${BG_ADAPTER_REPO:-back2matching/boundary-glimmer-30b}"
 # The adapter's folder in ADAPTER_REPO; empty is the repo root, our flagship v6-PASD (sft-pasd-v6 checkpoint-100,
 # r32/α64, adapter sha256 e8ddeeef…). BG_ADAPTER_DIR=adapters/grpo-wc-base-v5 picks the previous flagship v5

@@ -33,7 +33,7 @@ use_bnb_nested_quant: true
 
 # --- Dataset ---
 dataset:
-- back2matching/boundary-glimmer-data:v6_sft
+- back2matching/boundary-glimmer-training:v6_sft
 conversation_field: messages
 tools_field: tools
 test_size: 0.05
