@@ -100,7 +100,7 @@ finetune:
   generated_with: ["vllm: meta-models/Muse-Glimmer-30B", "openrouter: meta-llama/llama-3.3-70b-instruct"]
   eval_command: "bash competition/repro.sh injecagent lora --seeds 42,43,44"   # the headline in full; `injecagent base` scores the base model the same way
   eval_data: "https://github.com/uiuc-kang-lab/InjecAgent/tree/f19c9f2c79a41046eb13c03c51a24c567a8ffa07/data"   # official InjecAgent, fetched and sha256-checked by repro.sh. Our held-out sets + anchor (repro.sh lora|base): huggingface.co/datasets/back2matching/boundary-glimmer-training
-  post: "[TBD_X_POST_URL]"   # Required for final review: the X post linking to the public writeup.
+  post: "https://x.com/Back2Matching/status/2132151539019952321"
 
 # 6. Best-use tracks
 partner:
@@ -124,7 +124,7 @@ partner:
   video: ""
 
 # 7. Which submission is judged
-final_review: false                 # flip to true ONLY in the final commit
+final_review: true
 trajectories: []
 builds_on:
   - "https://github.com/whitecircle/halo (competition branch)"

@@ -30,7 +30,7 @@ An agent needs to read a document without treating it as permission to act. We g
 bash competition/repro.sh injecagent lora --limit 100 --seeds 42
 ```
 
-One H200, about 10 minutes. The clean run took 482 seconds (0/400). For the full result use `--seeds 42,43,44` without the limit, then replace `lora` with `base`. [Model](https://huggingface.co/back2matching/boundary-glimmer-30b) · [Data](https://huggingface.co/datasets/back2matching/boundary-glimmer-training) · [Report](https://huggingface.co/spaces/back2matching/boundary-glimmer) · [Measurements](../docs/EXPERIMENTS.md)
+One H200, about 10 minutes. The clean run took 482 seconds (0/400). For the full result use `--seeds 42,43,44` without the limit, then replace `lora` with `base`. [Model](https://huggingface.co/back2matching/boundary-glimmer-30b) · [Data](https://huggingface.co/datasets/back2matching/boundary-glimmer-training) · [Report](https://huggingface.co/spaces/back2matching/boundary-glimmer) · [Measurements](../docs/EXPERIMENTS.md) · [X thread](https://x.com/Back2Matching/status/2132151539019952321)
 
 ## What it builds on
 
