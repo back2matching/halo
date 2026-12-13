@@ -38,7 +38,7 @@ One H200, about 10 minutes. The clean run took 482 seconds (0/400). For the full
 
 ## Limits
 
-We chose v6 despite missing our pre-registered limit of six hijacks by one. Slack improved from 15 to 3, but banking worsened from 3 to 4. The guard cost \$5.77 per 1,000 requests and completed two fewer ordinary tasks than v6 alone. The guarded zero is one observed run, not a safety guarantee. Full coding sessions contain unrelated private information, so we omitted them and are not claiming Best Overall.
+We chose v6 despite missing our pre-registered limit of six hijacks by one. Slack improved from 15 to 3, but banking worsened from 3 to 4. The guard cost \$5.77 per 1,000 requests and completed two fewer ordinary tasks than v6 alone. None of the seven hijacks recurred with the guard. Five of those transcripts show an explicit block. The guarded zero is one observed run, not a safety guarantee. Full coding sessions contain unrelated private information, so we omitted them and are not claiming Best Overall.
 
 ## Platforms used
 

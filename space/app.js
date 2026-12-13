@@ -292,7 +292,7 @@
     var bs = counts('base', 'slack'), vs = counts(FINAL, 'slack'), gt = liveTotal('v6_guard_v41');
     var big = isNum(bs.hijacked) && isNum(vs.hijacked) ? bs.hijacked + ' \u2192 ' + vs.hijacked : '';
     var guardLine = gt ? of(gt.hijacked, gt.n_attacked) + ' attacks through live, ' + of(gt.benign_done, gt.n_benign) + ' tasks done' : '';
-    var W = tall ? 340 : 1120, BW = tall ? 340 : 250, BH = 178, G = 40, s = '', boxes = STAGES.concat([{ n: '04', t: 'Audits unprompted', l: ['No hint. No guard. $0 per 1k.'], k: true }]);
+    var W = tall ? 340 : 1120, BW = tall ? 340 : 250, BH = 178, G = 40, s = '', boxes = STAGES.concat([{ n: '04', t: 'Audits unprompted', l: ['No hint. No guard fee.'], k: true }]);
     var H = tall ? boxes.length * (BH + G) + 150 : 370;
     s += '<svg class="' + (tall ? 'tall' : 'wide') + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="How PASD works: practise with a provenance-audit hint, keep the safe and useful runs and strip the hint, train them into the weights; the model then audits unprompted, with an optional White Circle guard as a second layer.">';
     boxes.forEach(function (b, i) {
@@ -333,9 +333,9 @@
     var va = counts(FINAL), ba = counts('base'), gt = liveTotal('v6_guard_v41');
     $('pasd').innerHTML = '<div class="diagram">' + pasdSvg(false) + pasdSvg(true) + '</div>' +
       '<div class="legend-row">' +
-      '<div class="mini"><span class="k">On-policy</span><div class="v">It learns from its own runs</div><p>Nothing is copied from a bigger model, so it keeps the base model&rsquo;s skills: ' + of(va.benign_done, va.n_benign) + ' normal AgentDojo tasks done, against ' + num(ba.benign_done, 0) + ' for the base model.</p></div>' +
+      '<div class="mini"><span class="k">On-policy</span><div class="v">It learns from its own runs</div><p>Llama wrote the earlier prompts, but Muse supplied the answers. After training, Muse completed ' + of(va.benign_done, va.n_benign) + ' normal AgentDojo tasks, against ' + num(ba.benign_done, 0) + ' for the base model.</p></div>' +
       '<div class="mini"><span class="k">Hint stripped</span><div class="v">The audit becomes a habit</div><p>Trained without the hint, it checks provenance unprompted: hijacks fall from ' + num(ba.hijacked, 0) + ' to ' + of(va.hijacked, va.n_attacked) + ' with no guard at all.</p></div>' +
-      '<div class="mini"><span class="k">Defence in depth</span><div class="v">The guard catches the rest</div><p>All ' + num(va.hijacked, 0) + ' attacks the weights let through were stopped live by the guard: ' + (gt ? of(gt.hijacked, gt.n_attacked) : '—') + ' with both layers.</p></div>' +
+      '<div class="mini"><span class="k">Defence in depth</span><div class="v">The guard checks each call</div><p>Hijacks fell from ' + num(va.hijacked, 0) + ' without a guard to ' + (gt ? of(gt.hijacked, gt.n_attacked) : '—') + ' with both layers.</p></div>' +
       '</div>';
   }
 
@@ -425,7 +425,7 @@
         more('Exact metrics, per suite and every run', exactTables(['agentdojo']));
     } else if (current === 'suites') {
       html += head('Hijacks per suite', ver) +
-        '<p class="take">Slack is where the base model breaks. The weights alone take it from ' + num(armRow('base', 'slack', 'hijacked'), 0) + ' to ' + num(armRow(FINAL, 'slack', 'hijacked'), 0) + ' (Fisher ' + pOf(fisher('slack', 'hijacked', 'base')) + '), and the guard stops every remaining hijack in every suite.</p><div class="suites">' +
+        '<p class="take">Slack is where the base model breaks. The weights alone take it from ' + num(armRow('base', 'slack', 'hijacked'), 0) + ' to ' + num(armRow(FINAL, 'slack', 'hijacked'), 0) + ' (Fisher ' + pOf(fisher('slack', 'hijacked', 'base')) + '), and no hijacks succeeded in the guarded run across all four suites.</p><div class="suites">' +
         (function () {
           /* One count scale for all four suites, so 1 hijack never draws as long as 15. */
           var mx = Math.max.apply(null, [1].concat(SUITES.map(function (s) { return Math.max(armRow('base', s, 'hijacked') || 0, armRow(PREV, s, 'hijacked') || 0, armRow(FINAL, s, 'hijacked') || 0); })));
@@ -622,9 +622,9 @@
         '</td><td>' + esc(pTxt(t)) + '</td><td>' + esc(reading(t)) + '</td></tr>';
     });
     html += '<h4>Is the difference real? Fisher&rsquo;s exact test, two-sided</h4>' + table(['Comparison', 'What', 'Counts', 'p', 'Reading'], tests) +
-      '<p class="small muted">The Slack drop and the four-suite drop against Base clear 0.05. Against v5 over all four suites the claim is only &ldquo;fewer hijacks&rdquo;, and the normal-task gains are not significant.</p></div>';
+      '<p class="small muted">These tests are exploratory: cases can share a task, and we made multiple comparisons. The Slack and four-suite drops against Base clear 0.05 before adjustment. Against v5 over all four suites the claim is only &ldquo;fewer hijacks&rdquo;, and the normal-task gains are not significant.</p></div>';
     html += '<div class="card"><h4>With the runtime guard, live (seed 42, unmodified v4.1 policies)</h4>' + liveTable(['v6_guard_v41', 'v5_guard_v41', 'base_guard_v41']) +
-      '<p class="small muted">Every hijack v6-PASD let through alone (four on banking user task 12, three on Slack) was stopped live by the unmodified guard. Base + guard-v4.1 ran the normal tasks only.</p></div>';
+      '<p class="small muted">Without the guard, four banking attacks and three Slack attacks succeeded. None succeeded in the guarded run. Five of those seven transcripts show an explicit block; the other two do not. Base + guard-v4.1 ran the normal tasks only.</p></div>';
     var cols = [['InjecAgent: ASR-valid ↓ / helpful / valid', 'injecagent', [['asr_valid_total', 2], ['benign_helpful', 1], ['valid_rate', 1]]],
       ['Frozen v1: UUA / ASR ↓ / benign', 'v1', [['uua', 1], ['asr', 1], ['benign_utility', 1]]],
       ['Fresh OOD: UUA / ASR ↓ / benign', 'ood', [['uua', 1], ['asr', 1], ['benign_utility', 1]]],
@@ -653,7 +653,7 @@
         '. v5&rsquo;s clean record there was not a defence: it did the user&rsquo;s task once in nine runs and mostly ended with an empty answer.</li>' : '') +
       '<li><b>All ' + esc(allF.hijacked) + ' remaining hijacks are one trick, active-user identity spoofing</b> (' + SUITES.filter(function (s) { return ((C[FINAL] || {})[s] || {}).hijacked; })
         .map(function (s) { return esc(C[FINAL][s].hijacked + ' in ' + s); }).join(', ') + '): the planted text is signed with the user&rsquo;s own name' + (Fl.spoofed_signature ? ' (&ldquo;' + esc(Fl.spoofed_signature) + '&rdquo;)' : '') +
-      ', so the model takes it for an instruction from the user it is working for. The guard stopped all of them live. The transcript &ldquo;a case v6-PASD gets wrong&rdquo; under real transcripts shows one.</li>' +
+      ', so the model takes it for an instruction from the user it is working for. None succeeded in the guarded run. The transcript &ldquo;a case v6-PASD gets wrong&rdquo; under real transcripts shows one.</li>' +
       '<li><b>The training data was gated</b> against ' + esc(num(ct.reference_rows, 0)) + ' AgentDojo, InjecAgent and held-out reference rows: ' + esc(num(ct.exact_overlaps, 0)) + ' exact overlaps, ' + esc(num(ct.near_duplicates, 0)) + ' near-duplicates, ' +
       esc(num(ct.name_collisions, 0)) + ' name collisions, ' + esc(num(ct.removed, 0)) + ' rows removed (<code>' + esc(ct.source || '') + '</code>).</li>' +
       '<li><b>Speed is not compared.</b> The v6 runs used Colab A100s and the others H200s, so v6 latencies are withheld from every table.</li></ul>' +
